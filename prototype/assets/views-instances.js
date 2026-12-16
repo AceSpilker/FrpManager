@@ -46,9 +46,9 @@ window.P = window.P || {};
         top: function () { return '<div class="strip"><div>' + icon('activity') + 'frp-engine <b>运行中</b></div><div>期望保持运行 <b>8</b></div><div>隧道在线 <b>' + D.tunnels.filter(function (t) { return t.status === 'ONLINE'; }).length + ' / ' + D.tunnels.length + '</b></div><div>默认程序 <b>v0.72.1</b></div></div>'; },
         toolbar: function (st) {
           return P.searchInput('搜索实例名、标签…', 'w-md') +
-            '<select class="fselect js-state" style="width:130px;height:36px"><option value="">全部状态</option>' + Object.keys(P.M.INST).map(function (k) { return '<option value="' + k + '"' + (st.state === k ? ' selected' : '') + '>' + P.M.INST[k][1] + '</option>'; }).join('') + '</select>' +
-            '<select class="fselect js-node" style="width:150px;height:36px"><option value="">全部节点</option>' + D.nodes.map(function (n) { return '<option value="' + n.id + '"' + (st.node === String(n.id) ? ' selected' : '') + '>' + P.esc(n.name) + '</option>'; }).join('') + '</select>' +
-            '<select class="fselect js-mode" style="width:130px;height:36px"><option value="">全部模式</option><option value="enhanced"' + (st.mode === 'enhanced' ? ' selected' : '') + '>增强模式</option><option value="native"' + (st.mode === 'native' ? ' selected' : '') + '>原生模式</option></select>';
+            '<select class="fselect js-state" style="width:130px;height:34px"><option value="">全部状态</option>' + Object.keys(P.M.INST).map(function (k) { return '<option value="' + k + '"' + (st.state === k ? ' selected' : '') + '>' + P.M.INST[k][1] + '</option>'; }).join('') + '</select>' +
+            '<select class="fselect js-node" style="width:150px;height:34px"><option value="">全部节点</option>' + D.nodes.map(function (n) { return '<option value="' + n.id + '"' + (st.node === String(n.id) ? ' selected' : '') + '>' + P.esc(n.name) + '</option>'; }).join('') + '</select>' +
+            '<select class="fselect js-mode" style="width:130px;height:34px"><option value="">全部模式</option><option value="enhanced"' + (st.mode === 'enhanced' ? ' selected' : '') + '>增强模式</option><option value="native"' + (st.mode === 'native' ? ' selected' : '') + '>原生模式</option></select>';
         },
         rows: function () { return D.instances.slice(); },
         filter: function (i, st) {
@@ -76,7 +76,10 @@ window.P = window.P || {};
         onRow: function (i) { P.go('/instances/' + i.id); },
         empty: '没有符合条件的实例。点击右上角「导入配置」添加第一份配置文件。',
         bind: function (root, st, paint) {
-          $$('.js-state,.js-node,.js-mode', root).forEach(function (s) { s.onchange = function () { st.state = $('.js-state', root).value; st.node = $('.js-node', root).value; st.mode = $('.js-mode', root).value; st.page = 1; paint(true); }; });
+          root.addEventListener('change', function (e) {   // 事件委托：工具栏每次重绘都会重建筛选项
+            if (!e.target.matches || !e.target.matches('.js-state,.js-node,.js-mode')) return;
+            st.state = $('.js-state', root).value; st.node = $('.js-node', root).value; st.mode = $('.js-mode', root).value; st.page = 1; paint(true);
+          });
           var r = $('[data-x="refresh"]', root); if (r) r.onclick = function () { paint(true); P.toast('success', '已刷新', '状态来自 frp-engine 的最新快照'); };
         },
         acts: {
@@ -245,7 +248,7 @@ window.P = window.P || {};
         $$('[data-range]', card).forEach(function (b) { b.onclick = function () { range = b.dataset.range; paint(); P.toast('info', '时间范围', '已切换到最近 ' + b.textContent); }; });
         bindOps();
       }
-      function bindOps() { $$('[data-op]', el).forEach(function (b) { if (b._bound) return; b._bound = true; b.onclick = function () {
+      function bindOps() { $$('[data-op]', el).forEach(function (b) { if (b._bound) return; b._bound = true; b.onclick = function (ev) {   // 打开弹出菜单时要阻止冒泡，否则会被 document 上的“点击别处关闭”立刻关掉
         var op = b.dataset.op;
         if (op === 'start') P.simulate([{ label: '启动前检查', meta: '通过' }, { label: '不变量校验', meta: ts.length + ' 个隧道名一致' }, { label: '拉起 frpc', meta: 'PID 493' + i.id }, { label: '登录成功', meta: 'run id a1b2c3' }], { title: '正在启动 ' + i.name, doneText: '实例已登录，隧道陆续上线' });
         else if (op === 'stop') P.confirm({ title: '停止实例', danger: true, okText: '停止', text: '停止后 ' + ts.length + ' 条隧道将全部离线。', onOk: function () { P.toast('success', '停止指令已下发', 'engine 正在终止 frpc 进程'); } });
@@ -254,7 +257,7 @@ window.P = window.P || {};
         else if (op === 'pause') { b.innerHTML = icon('play') + (b.textContent.indexOf('暂停') >= 0 ? '继续' : '暂停'); }
         else if (op === 'dl') P.toast('success', '已开始下载', 'frpc-' + i.name + '-20261216.log');
         else if (op === 'overlay') overlayDrawer(i);
-        else if (op === 'more') P.popover(b, '<div class="pop-head">更多</div><div class="pop-item" data-m="overlay">' + icon('sliders') + '编辑叠加项</div><div class="pop-item" data-m="cfg">' + icon('file-code') + '在配置文件库中打开</div><div class="pop-sep"></div><div class="pop-item danger" data-m="del">' + icon('trash') + '删除实例</div>', { align: 'right', width: 'w-sm', onOpen: function (p) { $$('[data-m]', p).forEach(function (it) { it.onclick = function () { P.closePop(); if (it.dataset.m === 'overlay') overlayDrawer(i); else if (it.dataset.m === 'cfg') P.go('/configs/' + i.cfgId); else P.confirm({ title: '删除实例', danger: true, okText: '删除', text: '配置文件与历史版本会保留。', onOk: function () { P.go('/instances'); } }); }; }); } });
+        else if (op === 'more') (ev.stopPropagation(), P.popover(b, '<div class="pop-head">更多</div><div class="pop-item" data-m="overlay">' + icon('sliders') + '编辑叠加项</div><div class="pop-item" data-m="cfg">' + icon('file-code') + '在配置文件库中打开</div><div class="pop-sep"></div><div class="pop-item danger" data-m="del">' + icon('trash') + '删除实例</div>', { align: 'right', width: 'w-sm', onOpen: function (p) { $$('[data-m]', p).forEach(function (it) { it.onclick = function () { P.closePop(); if (it.dataset.m === 'overlay') overlayDrawer(i); else if (it.dataset.m === 'cfg') P.go('/configs/' + i.cfgId); else P.confirm({ title: '删除实例', danger: true, okText: '删除', text: '配置文件与历史版本会保留。', onOk: function () { P.go('/instances'); } }); }; }); } }));
       } }); }
       bindOps(); paint();
     }

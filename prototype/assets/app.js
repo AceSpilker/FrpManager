@@ -327,7 +327,7 @@ window.P = window.P || {};
       $$('.tab', card).forEach(function (t) { t.onclick = function () { st.tab = t.dataset.tab; st.page = 1; paint(); if (cfg.onTab) cfg.onTab(st); }; });
       $$('.pg', card).forEach(function (b) { b.onclick = function () { st.page = Number(b.dataset.page); paint(); }; });
       $$('[data-act]', card).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); var tr = b.closest('tr[data-row]'); var id = tr ? Number(tr.dataset.row) : Number(b.dataset.id); var r = (cfg.rows(st) || []).filter(function (x) { return cfg.filter ? cfg.filter(x, st) : true; }).find(function (x) { return x.id === id; }); if (cfg.acts && cfg.acts[b.dataset.act]) cfg.acts[b.dataset.act](r, e, b); }; });
-      if (cfg.onRow) $$('tr.clickable', card).forEach(function (tr) { tr.onclick = function (e) { if (e.target.closest('button, a, .switch, .cbx, .cp')) return; var r = (cfg.rows(st) || []).find(function (x) { return x.id === Number(tr.dataset.row); }); cfg.onRow(r, e); }; });
+      if (cfg.onRow) $$('tr.clickable', card).forEach(function (tr) { tr.onclick = function (e) { if (e.target.closest('button, a, .switch, .cbx, .cp, .el-box')) return; var r = (cfg.rows(st) || []).find(function (x) { return x.id === Number(tr.dataset.row); }); cfg.onRow(r, e); }; });
       $$('[data-sort]', card).forEach(function (th) { th.onclick = function () { st.sort = th.dataset.sort; paint(); }; });
       $$('.switch', card).forEach(function (s) { s.onclick = function (e) { e.stopPropagation(); s.classList.toggle('on'); if (cfg.onSwitch) cfg.onSwitch(s); else P.toast('success', '设置已保存'); }; });
       bindCopy(card);
@@ -427,7 +427,7 @@ window.P = window.P || {};
     $('#helpBtn').onclick = function (e) { e.stopPropagation(); P.modal({ width: 'w-sm', title: '关于本原型', body:
       '<div style="display:flex;gap:14px;align-items:center;margin-bottom:14px"><div class="brand-logo" style="width:48px;height:48px;font-size:15px">FM</div><div><div style="font-weight:750;font-size:16px">FrpManager 高保真原型 V1.0</div><div class="muted" style="font-size:12.5px">frp 穿透管理平台 · 导入即运行 · 原名不改</div></div></div>' +
       P.notice('info', '说明', '本原型为纯静态演示，所有数据均为虚构（example.com 等保留域名），操作结果为模拟效果，用于确认信息架构、页面布局与视觉风格。设计说明见 <b>docs/</b> 文档中心。') +
-      '<div style="margin-top:14px;font-size:12.5px;color:var(--t2);line-height:1.8">· 左侧菜单覆盖 4 个分组 14 个页面，另有 3 个二级页面与登录相关页面<br>· 仪表盘、实例详情、导入向导为主要评审页面<br>· 演示时间冻结在 2026-12-16 10:30，保证状态稳定</div>', foot: '<button class="btn btn-primary" data-close>知道了</button>', onOpen: function (w) { $('[data-close]', w).onclick = P.closeModal; } }); };
+      '<div style="margin-top:14px;font-size:12.5px;color:var(--t2);line-height:1.8">· 左侧菜单覆盖 4 个分组 14 个页面，另有 3 个二级页面与登录相关页面<br>· 下拉框、日期范围等弹层控件是真实的 Element Plus 组件（vendor/ 目录），与正式前端一致<br>· 仪表盘、实例详情、导入向导为主要评审页面<br>· 演示时间冻结在 2026-12-16 10:30，保证状态稳定</div>', foot: '<button class="btn btn-primary" data-close>知道了</button>', onOpen: function (w) { $('[data-close]', w).onclick = P.closeModal; } }); };
     $('#bellBtn').onclick = function (e) { e.stopPropagation(); var open = !pop.hidden; P.closePop(); if (open) return; this.classList.add('active'); P.popover(this, bellHtml(), { width: 'w-xl', onOpen: bellBind }); };
     $('#createBtn').onclick = function () { P.go('/import'); };
     $('#userBtn').onclick = function (e) { e.stopPropagation(); var open = !pop.hidden; P.closePop(); if (open) return;
@@ -458,13 +458,14 @@ window.P = window.P || {};
     document.addEventListener('click', function (e) { if (!e.target.closest('#pop') && !e.target.closest('#bellBtn') && !e.target.closest('#userBtn') && !e.target.closest('#globalSearch')) P.closePop(); });
     document.addEventListener('keydown', function (e) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); search.click(); }
-      if (e.key === 'Escape') { if (!pop.hidden) P.closePop(); else if (!modalWrap.hidden) P.closeModal(); else if (!drawer.hidden) P.closeDrawer(); }
+      // Element 的下拉 / 日期面板开着时，Esc 先关它（Element 自己处理），不再连带关闭原型的弹层
+      if (e.key === 'Escape' && !(P.elPopperOpen && P.elPopperOpen())) { if (!pop.hidden) P.closePop(); else if (!modalWrap.hidden) P.closeModal(); else if (!drawer.hidden) P.closeDrawer(); }
     });
     // 页面内所有 [data-go] 统一走事件委托
     page.addEventListener('click', function (e) {
       var g = e.target.closest('[data-go]');
       if (!g || !page.contains(g)) return;
-      if (e.target.closest('[data-act],[data-x],[data-tab],[data-seg],[data-copy],.switch,.cbx,button:not([data-go]),a[href],input,select,textarea')) return;
+      if (e.target.closest('[data-act],[data-x],[data-tab],[data-seg],[data-copy],.switch,.cbx,.el-box,.el-select,.el-date-editor,.el-picker-panel,.el-popper,button:not([data-go]),a[href],input,select,textarea')) return;
       P.go(g.dataset.go);
     });
     window.addEventListener('hashchange', P.render);

@@ -25,7 +25,8 @@ proxyData["name"] = proxyMap.Name + "-" + proxyMap.Id   // 隧道名被加上随
 ```
 FrpManager/
 ├── docs/           # 设计文档中心（14 篇，doc-center 规范，零构建静态页）
-├── prototype/      # 高保真原型（纯静态，hash 路由，无构建步骤）
+├── prototype/      # 高保真原型（纯静态，hash 路由，无构建步骤；表单控件是真实的 Element Plus）
+│   └── vendor/     # Element Plus 2.14.9 + Vue 3.5.46 发行文件（离线可用，MIT）
 ├── code/backend/   # 后端（Django 5 + DRF + Celery + frp-engine；开发端口 8012，规划中）
 ├── code/frontend/  # 前端（Vue 3 + Vite + Element Plus；开发端口 3008，规划中）
 └── .gitignore
@@ -52,6 +53,12 @@ python3 -m http.server 8933 --bind 127.0.0.1
 | 系统 | frpc 程序 `#/binaries` · 成员与角色 `#/members` · 审计日志 `#/audit` · 系统设置 `#/settings` |
 | 登录相关 | 登录页 `#/login`（基座账号 / 本地账号）· 登录互通回调 `#/sso-callback` · `#/403` · `#/404` |
 
+原型里的表单控件是真实的 Element Plus 组件（下拉、日期、输入、开关、复选框、分段控制器），观感覆盖与正式前端是同一套规则，详见《前端设计》的「Element Plus 主题覆盖」：
+
+- `prototype/assets/el-bridge.js`：页面仍然用原生标签写表单，插入文档后自动替换成组件；原生标签留作隐藏的数据源，页面代码读写 `value`、监听 `change` 的方式不变。
+- `prototype/assets/el.css`：主题覆盖层（品牌色阶、13px / 9px / 34px、下拉与日期面板样式）。
+- `prototype/vendor/`：组件库发行文件，直接双击 `index.html` 也能打开；文件缺失时原型自动回退为原生控件。
+
 ## 设计文档一览
 
 | # | 文档 | 内容 |
@@ -66,7 +73,7 @@ python3 -m http.server 8933 --bind 127.0.0.1
 | 8 | [API 接口](docs/api.html) | 约定、权限串、全部端点、WebSocket 消息、错误码 |
 | 9 | [监控与告警](docs/monitoring.html) | 六层探测、指标、内置告警规则、通知渠道与静默、聚合 |
 | 10 | [安全设计](docs/security.html) | 凭证加密、权限、审计、frpc 沙箱、管理接口边界 |
-| 11 | [前端设计](docs/frontend.html) | 技术栈、目录、路由与菜单、状态管理、组件与实时推送 |
+| 11 | [前端设计](docs/frontend.html) | 技术栈、目录、路由与菜单、状态管理、Element Plus 主题覆盖、组件与实时推送 |
 | 12 | [开发环境（NAS）](docs/dev-environment.html) | 共享开发资源、环境变量、本地启动步骤、联调 |
 | 13 | [部署方案](docs/deployment.html) | 构建产物、单机 / 分离部署、升级与回滚、备份 |
 | 14 | [实施计划与待确认](docs/plan.html) | 里程碑 M0–M5、验收标准、待确认问题 |
@@ -76,7 +83,7 @@ python3 -m http.server 8933 --bind 127.0.0.1
 - **凭据不入库。** `.env`、主密钥、配置原件均被 `.gitignore` 排除；NAS 共享资源的账号密码见 NAS 文档中心《项目资源隔离规划》，文档里只写取值约定。
 - **资源认领。** NAS 上的 MySQL 库 `frpmanager_dev`、账号 `frpmanager`、Redis DB 10（键前缀 `frpmgr:`）为建议取值，尚未在隔离规划页登记，动手开发前先认领。
 - **表前缀** `fm_`，**应用标识** `frpmanager`，**管理接口端口池** 7401–7499。
-- 文档与原型遵循 `BasicFramework/skills/doc-center` 的规范：文档改动后保持“一篇一个 h1、结构图用组件、在 `docs-list.js` 登记”；原型为 ES5、无外部依赖、页面不出现整页滚动。
+- 文档与原型遵循 `BasicFramework/skills/doc-center` 的规范：文档改动后保持“一篇一个 h1、结构图用组件、在 `docs-list.js` 登记”；原型为 ES5、无构建步骤也不依赖 CDN（组件库发行文件随仓库放在 `prototype/vendor/`）、页面不出现整页滚动。
 
 ## 相关项目
 

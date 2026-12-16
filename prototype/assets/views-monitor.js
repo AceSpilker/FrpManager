@@ -293,7 +293,7 @@ window.P = window.P || {};
         if (!scope) return;
         $$('tr.clickable', scope).forEach(function (tr) {
           tr.onclick = function (e) {
-            if (e.target.closest('button, a, .switch, .cbx, .cp')) return;
+            if (e.target.closest('button, a, .switch, .cbx, .cp, .el-box')) return;
             var a = alertById(tr.dataset.row);
             if (a) alertDrawer(a);
           };
@@ -499,7 +499,7 @@ window.P = window.P || {};
             card.classList.toggle('off', !r.enabled);
             P.toast(r.enabled ? 'success' : 'info', r.enabled ? '规则已启用' : '规则已停用', esc(r.name) + '（' + esc(r.code) + '）');
           };
-          card.onclick = function (e) { if (e.target.closest('.switch')) return; ruleDrawer(r); };
+          card.onclick = function (e) { if (e.target.closest('.switch, .sw-box')) return; ruleDrawer(r); };
         });
       }
 
@@ -648,10 +648,15 @@ window.P = window.P || {};
     title: '日志中心', menuKey: 'logs',
     render: function (el, params, query) {
       el.classList.remove('dash');
-      var st = { tab: query && query.tab === 'sys' ? 'sys' : 'frpc', inst: 'all', lv: 'all', q: '', range: 'all', tail: false };   // 支持 #/logs?tab=sys
+      var st = { tab: query && query.tab === 'sys' ? 'sys' : 'frpc', inst: 'all', lv: 'all', q: '', range: '', tail: false };   // 支持 #/logs?tab=sys；range：'' 或 [起, 止]
       var TABS = [['frpc', 'frpc 日志'], ['sys', '系统日志']];
       var LVL = { I: 'INFO', W: 'WARN', E: 'ERROR' };
-      var RANGE_MIN = { all: -1, '1h': 570, '15m': 615 };   // 10:30 = 630 分
+      var DEMO_DAY = '2026-12-16';   // 演示日；日志行只有“时:分:秒”，按这一天换算成范围比较
+      function rangeBounds() {
+        if (!st.range) return null;
+        var s0 = st.range[0], e0 = st.range[1];
+        return { start: s0.slice(0, 10) < DEMO_DAY ? -1 : parseMin(s0.slice(11)), end: e0.slice(0, 10) > DEMO_DAY ? 1440 : parseMin(e0.slice(11)) };
+      }
 
       function sysLines() {
         return [
@@ -670,16 +675,16 @@ window.P = window.P || {};
         ];
       }
       function parseMin(ts) { var p = String(ts).split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+      function inRange(ts, rb) { if (!rb) return true; var m = parseMin(ts); return m >= rb.start && m <= rb.end; }
       function instLabel() { return st.inst === 'all' ? '全部实例' : ((P.inst(Number(st.inst)) || {}).name || ''); }
       function frpcLines() {
         var out = [];
         Object.keys(D.logs).forEach(function (k) {
           var iid = Number(k);
           if (st.inst !== 'all' && st.inst !== String(iid)) return;
-          var inst = P.inst(iid);
+          var inst = P.inst(iid), rb = rangeBounds();
           D.logs[k].forEach(function (l) {
-            var need = RANGE_MIN[st.range];
-            if (need >= 0 && parseMin(l[0]) < need) return;
+            if (!inRange(l[0], rb)) return;
             if (st.lv !== 'all' && l[1] !== st.lv) return;
             if (st.q && ((l[2] + ' ' + (inst ? inst.name : '')).toLowerCase().indexOf(st.q.toLowerCase()) < 0)) return;
             var msg = '<span class="tag tag-mono" style="background:rgba(255,255,255,.08);color:#8d97b8;margin-right:8px">' + esc(inst ? inst.name : 'inst:' + iid) + '</span>' + esc(l[2]);
@@ -702,7 +707,7 @@ window.P = window.P || {};
             P.select('inst', [['all', '全部实例']].concat(D.instances.map(function (i) { return [String(i.id), i.name]; })), st.inst) +
             P.select('lv', [['all', '全部级别'], ['I', '仅 INFO'], ['W', '仅 WARN'], ['E', '仅 ERROR']], st.lv) +
             '<div class="input w-sm">' + icon('search') + '<input class="js-lq" placeholder="搜索日志内容…" value="' + esc(st.q) + '"></div>' +
-            P.seg([['all', '全部'], ['1h', '近 1 小时'], ['15m', '近 15 分钟']], st.range) +
+            P.elDateRange('range', st.range, { shortcuts: 'default', style: 'width:392px' }) +
             '<span class="spacer"></span><span class="muted js-lcount" style="font-size:12px"></span>' +
           '</div>' +
           '<div class="js-console" style="min-height:0;display:grid;grid-template-rows:minmax(0,1fr)">' + consoleCard() + '</div>' +
@@ -732,13 +737,8 @@ window.P = window.P || {};
         var s1 = $('select[name="inst"]', el), s2 = $('select[name="lv"]', el), q = $('.js-lq', el), t;
         if (s1) s1.onchange = function () { st.inst = s1.value; paintConsole(); };
         if (s2) s2.onchange = function () { st.lv = s2.value; paintConsole(); };
-        $$('[data-seg]', el).forEach(function (b) {
-          b.onclick = function () {
-            st.range = b.dataset.seg;
-            $$('[data-seg]', el).forEach(function (x) { x.classList.toggle('active', x === b); });
-            paintConsole();
-          };
-        });
+        var dr = $('[data-el="daterange"]', el);
+        if (dr) dr.onchange = function () { st.range = dr.value; paintConsole(); };   // Element Plus 日期时间范围
         if (q) q.oninput = function () { clearTimeout(t); t = setTimeout(function () { st.q = q.value.trim(); paintConsole(); }, 160); };
       }
       function toggleTail() {

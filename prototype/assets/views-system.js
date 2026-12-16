@@ -443,7 +443,7 @@ window.P = window.P || {};
   P.route('/audit', {
     title: '审计日志', menuKey: 'audit',
     render: function (el, params, query) {
-      var st = { tab: query.tab === 'logins' ? 'logins' : 'operations', q: '', module: '', result: '', range: 'all' };
+      var st = { tab: query.tab === 'logins' ? 'logins' : 'operations', q: '', module: '', result: '', range: '' };   // range：'' 或 [起, 止]
       el.innerHTML = P.frame(
         P.pageHead('审计日志', '所有写操作与登录行为都在本地留底，并按三类回传基座（operation / login / error）。',
           '<button class="btn" data-act="export">' + icon('download') + '导出</button>'),
@@ -454,7 +454,18 @@ window.P = window.P || {};
         b.onclick = function () { P.toast('success', '已导出', '已按当前页签与筛选导出 CSV（模拟）'); };
       });
 
-      function isEarly(t) { return /^\d{2}-\d{2}/.test(t); }
+      // 审计记录的时间只有“今日 10:29”“昨 18:03”“12-14 09:12”，换算成 2026 年的时间戳再与所选范围比较
+      function tsOf(t) {
+        var m = /^(今日|昨)?\s*(\d{1,2}):(\d{2})/.exec(t);
+        if (m) return new Date(2026, 11, m[1] === '昨' ? 15 : 16, Number(m[2]), Number(m[3])).getTime();
+        m = /^(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/.exec(t);
+        return m ? new Date(2026, Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4])).getTime() : NaN;
+      }
+      function inRange(t) {
+        if (!st.range) return true;
+        var x = tsOf(t);
+        return x >= new Date(st.range[0].replace(' ', 'T')).getTime() && x <= new Date(st.range[1].replace(' ', 'T')).getTime();
+      }
 
       function paint(keep) {
         var ae = document.activeElement, qFocus = !!(ae && ae.classList && ae.classList.contains('js-q'));
@@ -470,15 +481,14 @@ window.P = window.P || {};
             if (st.module && r.module !== st.module) return false;
             if (st.result === 'ok' && !r.ok) return false;
             if (st.result === 'fail' && r.ok) return false;
-            if (st.range === 'today' && isEarly(r.time)) return false;
-            if (st.range === 'earlier' && !isEarly(r.time)) return false;
+            if (!inRange(r.time)) return false;
             return true;
           });
           var ofail = D.opLogs.filter(function (l) { return !l.ok; }).length;
           toolbar = '<div class="toolbar bordered">' + P.searchInput('搜索动作 / 对象 / trace') +
             P.select('fmodule', [['', '全部模块']].concat(mods.map(function (m) { return [m, m]; })), st.module) +
             P.select('fresult', [['', '全部结果'], ['ok', '成功'], ['fail', '失败']], st.result) +
-            P.seg([['all', '全部'], ['today', '今日'], ['earlier', '更早']], st.range) +
+            P.elDateRange('range', st.range, { shortcuts: 'audit', style: 'width:392px' }) +
             '<span class="spacer"></span><span class="chips">' + tag('operation 已发送 ' + (D.opLogs.length - ofail) + ' · 失败 ' + ofail, 'tag-green') + '</span></div>';
           var cols = [
             { title: '时间', tdCls: 'num nw', key: 'time' },
@@ -510,11 +520,10 @@ window.P = window.P || {};
 
         card.innerHTML = tabs + toolbar + '<div class="list-scroll">' + tableHtml + '</div>';
         $$('.tab', card).forEach(function (t) {
-          t.onclick = function () { st.tab = t.dataset.tab; st.q = ''; st.module = ''; st.result = ''; st.range = 'all'; paint(); };
+          t.onclick = function () { st.tab = t.dataset.tab; st.q = ''; st.module = ''; st.result = ''; st.range = ''; paint(); };
         });
-        $$('.seg-item', card).forEach(function (s) {
-          s.onclick = function () { st.range = s.dataset.seg; paint(true); };
-        });
+        var dr = $('[data-el="daterange"]', card);
+        if (dr) dr.onchange = function () { st.range = dr.value; paint(true); };   // Element Plus 日期时间范围
         var q = $('.js-q', card);
         if (q) {
           q.value = st.q;
@@ -529,7 +538,7 @@ window.P = window.P || {};
         if (fr) fr.onchange = function () { st.result = fr.value; paint(true); };
         $$('tr.clickable', card).forEach(function (tr) {
           tr.onclick = function (e) {
-            if (e.target.closest('button, a, .cp, .switch, .cbx')) return;
+            if (e.target.closest('button, a, .cp, .switch, .cbx, .el-box')) return;
             var id = Number(tr.dataset.row), log = null;
             D.opLogs.forEach(function (x) { if (x.id === id) log = x; });
             if (log) openOpDrawer(log);

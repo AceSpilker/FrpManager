@@ -1,0 +1,230 @@
+/* ============================================================
+   Element Plus 观感对齐层
+   ------------------------------------------------------------
+   加载顺序：vendor/element-plus 的 index.css → 本文件。
+   原型里的下拉框、日期时间范围是真实的 Element Plus 组件（见 el-bridge.js），
+   这里把 Element 的默认主题换成 FrpManager 的设计令牌（晴空青品牌色、
+   9px 圆角、13px 字号、34px 控件高度），与正式前端 code/frontend 的
+   Element 覆盖层是同一套规则，所以原型里看到的组件就是正式实现里的样子。
+   结构：主题变量 → 下拉框 → 输入框 / 文本域 / 数字 → 日期 → 开关 / 复选框 / 分段 → 桥接占位
+   ============================================================ */
+
+/* ---------- 1. 主题变量 ---------- */
+:root {
+  /* 品牌色及其派生色阶（与 Element 的 mix(白, 主色, N%) 规则一致） */
+  --el-color-primary: var(--p);
+  --el-color-primary-rgb: 2, 132, 199;
+  --el-color-primary-light-3: #4ea9d8;
+  --el-color-primary-light-5: #81c2e3;
+  --el-color-primary-light-7: #b3daee;
+  --el-color-primary-light-8: #cce6f4;
+  --el-color-primary-light-9: #e6f3f9;
+  --el-color-primary-dark-2: #026a9f;
+  /* 语义色沿用原型令牌 */
+  --el-color-success: #12b76a;
+  --el-color-success-light-3: #59cd97; --el-color-success-light-5: #89dbb5; --el-color-success-light-7: #b8e9d2;
+  --el-color-success-light-8: #d0f1e1; --el-color-success-light-9: #e7f8f0; --el-color-success-dark-2: #0e9255;
+  --el-color-warning: #f5a524;
+  --el-color-warning-light-3: #f8c066; --el-color-warning-light-5: #fad292; --el-color-warning-light-7: #fce3b2;
+  --el-color-warning-light-8: #fdecc2; --el-color-warning-light-9: #fef5d2; --el-color-warning-dark-2: #c4841d;
+  --el-color-danger: #ef4444;
+  --el-color-danger-light-3: #f08181; --el-color-danger-light-5: #f7a2a2; --el-color-danger-light-7: #fec2c2;
+  --el-color-danger-light-8: #fcdada; --el-color-danger-light-9: #ffecec; --el-color-danger-dark-2: #bf3636;
+  --el-color-error: #ef4444;
+  --el-color-error-light-3: #f08181; --el-color-error-light-5: #f7a2a2; --el-color-error-light-7: #fec2c2;
+  --el-color-error-light-8: #fcdada; --el-color-error-light-9: #ffecec; --el-color-error-dark-2: #bf3636;
+  /* 字体 / 圆角 / 文字与边框色 */
+  --el-font-family: var(--font);
+  --el-font-size-base: 13px;
+  --el-border-radius-base: 9px;
+  --el-border-radius-small: 5px;
+  --el-text-color-regular: var(--t1);
+  --el-text-color-secondary: var(--t3);
+  --el-text-color-placeholder: var(--t3);
+  --el-border-color: var(--border-2);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-fill-color-light: var(--surface-2);
+  --el-disabled-bg-color: var(--surface-2);
+  --el-disabled-text-color: var(--t3);
+}
+
+/* ---------- 2. 下拉框（el-select） ---------- */
+.el-select {
+  --el-select-font-size: 13px;
+  --el-select-input-font-size: 13px;
+  --el-select-border-color-hover: #a9b6cc;
+  --el-select-input-focus-border-color: var(--p);
+}
+.el-select__wrapper {
+  min-height: 34px; padding: 0 11px; border-radius: 9px; background-color: #fff;
+  box-shadow: 0 0 0 1px var(--border-2) inset; transition: box-shadow .15s;
+}
+.el-select__wrapper.is-hovering { box-shadow: 0 0 0 1px #a9b6cc inset; }
+.el-select__wrapper.is-focused,
+.el-select__wrapper.is-focused:hover { box-shadow: 0 0 0 1px var(--p) inset, 0 0 0 3px var(--p-weak) !important; }
+.el-select__wrapper.is-disabled { background-color: var(--surface-2); box-shadow: 0 0 0 1px var(--border) inset; }
+.el-select__wrapper.is-disabled .el-select__selected-item { color: var(--t3); }
+.el-select__selected-item,
+.el-select__placeholder:not(.is-transparent) { color: var(--t1); font-weight: 500; font-size: 13px; }
+.el-select__placeholder.is-transparent { color: var(--t3); font-weight: 400; }
+.el-select__caret { color: var(--t3); font-size: 13px; }
+.el-select__wrapper.is-focused .el-select__caret { color: var(--p); }
+.el-select__input { font-size: 13px; color: var(--t1); }
+/* 下拉面板 */
+.el-select__popper.el-popper { border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--sh-md); }
+.el-select__popper.el-popper.is-light .el-popper__arrow::before { border: 1px solid var(--border); }
+.el-select-dropdown__list { padding: 6px; }
+.el-select-dropdown__item {
+  height: 34px; line-height: 34px; padding: 0 32px 0 12px; border-radius: 8px;
+  font-size: 13px; font-weight: 450; color: var(--t1);
+}
+.el-select-dropdown__item.is-hovering { background-color: var(--surface-2); }
+.el-select-dropdown__item.is-selected { color: var(--p-strong); font-weight: 650; }
+.el-select-dropdown__item.is-selected::after { right: 12px; }
+.el-select-dropdown__item.is-disabled { color: var(--t4); }
+.el-select-group__title { color: var(--t3); font-size: 11.5px; font-weight: 650; line-height: 30px; padding: 6px 12px 0; }
+.el-select-group__split--dropdown { margin: 6px 8px; border-top-color: var(--border); }
+.el-select-dropdown__empty { padding: 14px 0; font-size: 13px; color: var(--t3); }
+.el-select-dropdown__header,
+.el-select-dropdown__footer { border-color: var(--border); font-size: 13px; }
+
+/* ---------- 3. 输入框 / 文本域 / 数字（el-input、el-input-number） ---------- */
+.el-input { --el-input-height: 34px; --el-input-hover-border-color: #a9b6cc; --el-input-focus-border-color: var(--p); }
+.el-input__wrapper {
+  min-height: 34px; padding: 0 11px; border-radius: 9px; background-color: #fff;
+  box-shadow: 0 0 0 1px var(--border-2) inset; transition: box-shadow .15s;
+}
+.el-input__wrapper:hover { box-shadow: 0 0 0 1px #a9b6cc inset; }
+.el-input__wrapper.is-focus,
+.el-input__wrapper.is-focus:hover { box-shadow: 0 0 0 1px var(--p) inset, 0 0 0 3px var(--p-weak) !important; }
+.el-input__inner { height: 32px; line-height: 32px; font-size: 13px; color: var(--t1); }
+.el-input__inner::placeholder { color: var(--t3); }
+.el-input__prefix, .el-input__suffix { line-height: 32px; }
+.el-input .el-input__icon, .el-input .el-input__clear, .el-input .el-input__password { color: var(--t3); font-size: 14px; }
+.el-input .el-input__icon:hover, .el-input .el-input__clear:hover, .el-input .el-input__password:hover { color: var(--t2); }
+.el-input.is-disabled .el-input__wrapper { background-color: var(--surface-2); box-shadow: 0 0 0 1px var(--border) inset; cursor: not-allowed; }
+.el-input.is-disabled .el-input__inner { color: var(--t3); -webkit-text-fill-color: var(--t3); }
+.el-textarea { --el-input-hover-border-color: #a9b6cc; --el-input-focus-border-color: var(--p); font-size: 13.5px; }
+.el-textarea__inner {
+  padding: 8px 11px; border-radius: 9px; background-color: #fff; line-height: 1.55;
+  font-family: inherit; font-size: 13.5px; color: var(--t1);
+  box-shadow: 0 0 0 1px var(--border-2) inset; transition: box-shadow .15s;
+}
+.el-textarea__inner::placeholder { color: var(--t3); }
+.el-textarea__inner:hover { box-shadow: 0 0 0 1px #a9b6cc inset; }
+.el-textarea__inner:focus { box-shadow: 0 0 0 1px var(--p) inset, 0 0 0 3px var(--p-weak) !important; outline: none; }
+.el-textarea.is-disabled .el-textarea__inner { background-color: var(--surface-2); box-shadow: 0 0 0 1px var(--border) inset; color: var(--t3); }
+/* 等宽字体（配置、地址、规则） */
+.el-box.mono .el-input__inner, .el-box.mono .el-textarea__inner { font-family: var(--mono); font-size: 12.5px; }
+/* 数字输入（右侧步进按钮） */
+.el-input-number { width: 100%; line-height: 34px; }
+.el-input-number .el-input__wrapper { padding-left: 11px; padding-right: 40px; }
+.el-input-number .el-input__inner { text-align: left; font-variant-numeric: tabular-nums; }
+.el-input-number__decrease, .el-input-number__increase { color: var(--t3); background-color: var(--surface-2); }
+.el-input-number__decrease:hover, .el-input-number__increase:hover { color: var(--p-strong); }
+.el-input-number.is-controls-right .el-input-number__increase { border-radius: 0 9px 0 0; }
+.el-input-number.is-controls-right .el-input-number__decrease { border-radius: 0 0 9px 0; }
+
+/* ---------- 4. 日期 / 日期时间范围（el-date-picker） ---------- */
+.el-date-editor.el-input__wrapper,
+.el-range-editor.el-input__wrapper {
+  height: 34px; border-radius: 9px; background-color: #fff; padding: 0 11px;
+  box-shadow: 0 0 0 1px var(--border-2) inset; transition: box-shadow .15s;
+}
+.el-date-editor.el-input__wrapper:hover { box-shadow: 0 0 0 1px #a9b6cc inset; }
+.el-date-editor.is-active .el-input__wrapper,
+.el-date-editor.is-focus .el-input__wrapper,
+.el-range-editor.is-active,
+.el-range-editor.is-active:hover { box-shadow: 0 0 0 1px var(--p) inset, 0 0 0 3px var(--p-weak) !important; }
+.el-date-editor .el-input__inner { font-size: 13px; }
+.el-date-editor .el-range-input { height: 30px; line-height: 30px; font-size: 13px; color: var(--t1); }
+.el-date-editor .el-range-input::placeholder { color: var(--t3); }
+.el-date-editor .el-range-separator { color: var(--t3); font-size: 12.5px; font-weight: 500; }
+.el-date-editor .el-range__icon,
+.el-date-editor .el-range__close-icon { color: var(--t3); }
+.el-date-editor .el-range__close-icon:hover { color: var(--p); }
+/* 弹出面板 */
+.el-picker__popper.el-popper { border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--sh-lg); }
+.el-picker__popper.el-popper.is-light .el-popper__arrow::before { border: 1px solid var(--border); }
+.el-picker-panel {
+  --el-datepicker-text-color: var(--t1);
+  --el-datepicker-off-text-color: var(--t4);
+  --el-datepicker-header-text-color: var(--t3);
+  --el-datepicker-icon-color: var(--t2);
+  --el-datepicker-inner-border-color: var(--border);
+  --el-datepicker-inrange-bg-color: var(--p-weak);
+  --el-datepicker-inrange-hover-bg-color: var(--p-soft);
+  color: var(--t1);
+}
+.el-picker-panel__body-wrapper { border-radius: 12px; overflow: hidden; }
+.el-date-range-picker { width: 664px; }
+.el-date-range-picker__content.is-left { border-right-color: var(--border); }
+.el-date-range-picker__time-header { border-bottom-color: var(--border); }
+.el-date-range-picker__header div,
+.el-date-range-picker__header-label { font-size: 14px; font-weight: 650; color: var(--t1); }
+.el-date-range-picker__header div { margin-right: 0; }
+.el-picker-panel__icon-btn { color: var(--t2); font-size: 13px; padding: 4px 6px; border-radius: 7px; }
+.el-picker-panel__icon-btn:hover { color: var(--p-strong); background: var(--p-weak); }
+.el-date-range-picker__time-header .el-input__wrapper {
+  height: 30px; padding: 0 8px; border-radius: 7px;
+  box-shadow: 0 0 0 1px var(--border-2) inset;
+}
+.el-date-range-picker__time-header .el-input__inner { font-size: 12.5px; color: var(--t1); }
+.el-date-range-picker__time-header .el-input__prefix,
+.el-date-range-picker__time-header > .el-icon-arrow-right { color: var(--t3); }
+.el-date-table th { color: var(--t3); font-size: 12px; font-weight: 650; border-bottom-color: var(--border); padding: 6px 5px; }
+.el-date-table td.today .el-date-table-cell__text { color: var(--p-strong); }
+.el-date-table td.available:hover { color: var(--p-strong); }
+.el-picker-panel [slot=sidebar],
+.el-picker-panel__sidebar { border-right-color: var(--border); padding: 6px; }
+.el-picker-panel__shortcut {
+  width: 100%; padding-left: 10px; border-radius: 8px;
+  font-size: 13px; line-height: 34px; color: var(--t1);
+}
+.el-picker-panel__shortcut:hover { color: var(--p-strong); background-color: var(--p-weak); }
+.el-picker-panel__footer { border-top-color: var(--border); padding: 8px 12px; }
+.el-picker-panel__footer .el-button { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; }
+.el-picker-panel__footer .el-button.is-plain { border-color: var(--p-soft); background: var(--p-weak); color: var(--p-strong); }
+.el-picker-panel__footer .el-button.is-plain:hover { border-color: var(--p); background: var(--p-weak); color: var(--p-strong); }
+.el-picker-panel__footer .el-button--primary:not(.is-plain) { background: var(--p-grad); border-color: transparent; color: #fff; box-shadow: var(--sh-p); }
+.el-picker-panel__footer .el-button--primary:not(.is-plain):hover { background: var(--p-grad); filter: brightness(1.07); color: #fff; }
+/* 面板内的时间选择弹层 */
+.el-time-panel { border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--sh-lg); }
+.el-time-spinner__item:hover:not(.is-disabled):not(.is-active) { background-color: var(--surface-2); }
+.el-time-spinner__item.is-active:not(.is-disabled) { color: var(--p-strong); font-weight: 650; }
+.el-time-panel__content::before,
+.el-time-panel__content::after { border-top-color: var(--border); border-bottom-color: var(--border); }
+.el-time-panel__footer { border-top-color: var(--border); }
+.el-time-panel__btn { border-radius: 7px; font-size: 12.5px; }
+.el-time-panel__btn.confirm { color: var(--p-strong); font-weight: 650; }
+
+/* ---------- 5. 开关 / 复选框 / 分段控制器 ---------- */
+.el-switch { --el-switch-off-color: var(--border-2); height: 20px; line-height: 1; }
+.el-switch--small { height: 16px; }
+.el-switch.is-checked .el-switch__core { background: var(--p-grad); border-color: transparent; }
+.el-checkbox { height: auto; margin-right: 0; }
+.el-checkbox__inner { border-radius: 5px; border-color: var(--border-2); }
+.el-checkbox__input.is-checked .el-checkbox__inner { background: var(--p); border-color: var(--p); }
+.el-segmented {
+  --el-segmented-color: var(--t2);
+  --el-segmented-item-selected-bg-color: var(--p-grad);
+  --el-segmented-item-hover-bg-color: var(--surface-2);
+  min-height: 34px; padding: 3px; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: var(--surface-3); border: 1px solid var(--border); box-sizing: border-box;
+}
+.el-segmented__item { font-weight: 600; }
+.el-segmented__item.is-selected { font-weight: 650; }
+
+/* ---------- 6. 桥接占位（el-bridge.js 生成的外框） ---------- */
+.el-box { display: inline-flex; align-items: center; vertical-align: middle; max-width: 100%; }
+.el-box > .el-mount { flex: 1 1 auto; min-width: 0; display: block; }
+.el-box.in-box { display: flex; width: 100%; }            /* 输入框 / 文本域：与 .finput 一样占满所在列 */
+.el-box.sw-box, .el-box.cbx-box, .el-box.seg-box { flex: none; width: auto; line-height: 1; }
+.field > .el-box { display: flex; width: 100%; }
+.el-box.el-date { width: 380px; }
+.el-box.el-date > .finput { width: 100%; }                  /* 回退形态：没有组件库时是一个文本框 */
+.el-source { display: none !important; }                   /* 作为数据源的原生控件 */
+.input-group > .el-box { min-width: 0; }
+.input-group > .el-box .el-input__wrapper { border-radius: 9px 0 0 9px; }
+.input-group > .btn { border-top-left-radius: 0; border-bottom-left-radius: 0; }   /* 与输入框拼接的按钮：左侧直角 */

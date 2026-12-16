@@ -19,7 +19,7 @@
     <tbody>
       <tr><td>框架</td><td>Vue 3.5 + TypeScript</td><td><code>&lt;script setup&gt;</code> 单文件组件</td></tr>
       <tr><td>构建</td><td>Vite 6</td><td>开发端口 3008，见<a href="architecture.html">总体架构</a></td></tr>
-      <tr><td>组件库</td><td>Element Plus 2.9</td><td>主题按品牌 token 覆盖</td></tr>
+      <tr><td>组件库</td><td>Element Plus 2.14（与 CSCM 前端同版本 2.14.9）</td><td>主题按品牌 token 覆盖，规则见下文「Element Plus 主题覆盖」</td></tr>
       <tr><td>状态</td><td>Pinia</td><td>user / app / realtime / alert 四个 store</td></tr>
       <tr><td>路由</td><td>Vue Router 4（hash history）</td><td>适配二级路径部署与回调地址</td></tr>
       <tr><td>图表</td><td>ECharts 6</td><td>统一经 <code>useEcharts</code> 接入</td></tr>
@@ -229,10 +229,38 @@ http.interceptors.response.use(async (res) =&gt; {
     </tbody>
   </table>
   <ul>
-    <li>圆角三档：按钮 / 输入 8、卡片 12、弹窗与大面板 16；阴影三档：卡片、下拉弹层、抽屉 / 模态各一档；</li>
-    <li>字号基准 <strong>14px</strong>；<strong>等宽字体</strong>用于地址、隧道名、SHA-256 等需要逐字符核对的内容；</li>
-    <li>Element Plus 主题覆盖（<code>element.scss</code>）：primary 取 <code>--p</code> 系、圆角统一 8px；Tailwind 只用布局工具类（flex / grid / 间距），不引入其配色与组件皮肤。</li>
+    <li>圆角三档：按钮 / 输入 / 下拉 <strong>9px</strong>、卡片 <strong>16px</strong>、弹窗 <strong>18px</strong>（抽屉与页面直角）；阴影三档：卡片、下拉弹层、抽屉 / 模态各一档；</li>
+    <li>字号基准 <strong>13px</strong>，表单控件统一高 <strong>34px</strong>；<strong>等宽字体</strong>用于地址、隧道名、SHA-256 等需要逐字符核对的内容；</li>
+    <li>Element Plus 主题覆盖写在 <code>styles/ep-overrides.css</code>（加载顺序：Element 样式 → token → 自有样式 → 覆盖层），只改外观不改行为；Tailwind 只用布局工具类（flex / grid / 间距），不引入其配色与组件皮肤。</li>
   </ul>
+  <h3>Element Plus 主题覆盖</h3>
+  <p>原型里的表单控件就是真实的 Element Plus 组件，覆盖层与正式前端是同一套规则，所以原型里看到的样子就是实现后的样子。原型侧的对应文件：<code>prototype/vendor/</code>（Element Plus 2.14.9 + Vue 3.5.46 发行文件）、<code>prototype/assets/el.css</code>（覆盖层）、<code>prototype/assets/el-bridge.js</code>（把原型页面里的表单控件替换成组件）。</p>
+  <table>
+    <thead><tr><th>项</th><th>规则</th></tr></thead>
+    <tbody>
+      <tr><td>主题变量</td><td><code>--el-color-primary</code> 取 <code>--p</code>，light-3 / 5 / 7 / 8 / 9 与 dark-2 按「主色混白」规则给齐；success / warning / danger 取语义色；<code>--el-font-size-base</code> 13px、<code>--el-border-radius-base</code> 9px、<code>--el-border-radius-small</code> 5px；文字、边框、填充色映射到 <code>--t1 / --t3 / --border-2 / --surface-2</code></td></tr>
+      <tr><td>输入类</td><td><code>el-input</code> / <code>el-select</code> / 日期编辑器高 34px、圆角 9px、1px 内描边；悬停描边加深，聚焦为「主色 1px 内描边 + 3px <code>--p-weak</code> 外圈」；禁用为浅灰底灰字</td></tr>
+      <tr><td>下拉面板</td><td>圆角 12px、卡片阴影；选项高 34px、圆角 8px，悬停 <code>--surface-2</code>，选中 <code>--p-strong</code> 加粗</td></tr>
+      <tr><td>日期面板</td><td>日期范围面板宽 664px，可选区间底色 <code>--p-weak</code>；左侧快捷项、底部「清空 / 确定」沿用主按钮与浅色按钮样式</td></tr>
+      <tr><td>开关 / 复选框</td><td>开关 40×20，开启用品牌渐变；复选框 14×14、圆角 5px，选中实心主色</td></tr>
+      <tr><td>分段控制器</td><td><code>el-segmented</code> 高 34px、圆角 10px、浅灰底，选中段用品牌渐变；用于时间范围、子页签这类短切换</td></tr>
+    </tbody>
+  </table>
+  <p>原型页面里的写法与正式组件的对应关系（原型保留原生标签做数据源，页面代码读写 <code>value</code> / <code>change</code> 的方式不变）：</p>
+  <table>
+    <thead><tr><th>原型里的写法</th><th>实际渲染</th><th>用在</th></tr></thead>
+    <tbody>
+      <tr><td><code>&lt;select class="fselect"&gt;</code></td><td><code>el-select</code>（选项多于 8 个时可输入筛选）</td><td>工具栏筛选、表单里的枚举字段</td></tr>
+      <tr><td><code>&lt;input class="finput"&gt;</code></td><td><code>el-input</code>（密码带可见切换，数字用 <code>el-input-number</code>）</td><td>名称、地址、端口等文本字段</td></tr>
+      <tr><td><code>type="date"</code> / <code>type="datetime-local"</code></td><td><code>el-date-picker</code></td><td>套餐到期日、静默生效至</td></tr>
+      <tr><td><code>&lt;textarea class="ftextarea"&gt;</code></td><td><code>el-input</code>（textarea，高度随内容）</td><td>粘贴配置、备注、通知目标</td></tr>
+      <tr><td><code>&lt;button class="switch"&gt;</code></td><td><code>el-switch</code></td><td>启用开关、保持运行、渠道开关</td></tr>
+      <tr><td><code>&lt;span class="cbx"&gt;</code></td><td><code>el-checkbox</code></td><td>通知渠道多选、权限项</td></tr>
+      <tr><td><code>P.seg(...)</code></td><td><code>el-segmented</code></td><td>时间范围、子页签、日志级别</td></tr>
+      <tr><td><code>P.elDateRange(...)</code></td><td><code>el-date-picker</code>（datetime range）</td><td>日志中心、审计日志的时间范围</td></tr>
+    </tbody>
+  </table>
+  <p>组件库文件缺失时原型自动回退为原生控件（日期范围退化为文本框），页面仍然可用。</p>
   <h3>状态胶囊与类型徽标</h3>
   <table>
     <thead><tr><th>组件</th><th>规格</th></tr></thead>
