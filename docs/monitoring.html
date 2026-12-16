@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>监控与告警 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>监控与告警</h1>
+  <p class="lead">六层采集怎么采、指标怎么存、告警规则怎么定、通知怎么发，以及哪些指标诚实地标为“不可用”。</p>
+
+  <h2>监控模型</h2>
+  <p>监控分六层，任何一条隧道出问题都能定位到具体哪一层（目标 G3，见<a href="overview.html">项目概览</a>）。采集者只有两个：engine 管“自己拉起的进程”，worker 管一切外部探测；两者互不越界（进程分工见<a href="architecture.html">总体架构</a>）。</p>
+  <table>
+    <thead><tr><th>层</th><th>看什么</th><th>谁来采</th><th>数据来源</th><th>默认间隔</th></tr></thead>
+    <tbody>
+      <tr><td>进程</td><td>是否存活、PID、运行时长、CPU / 内存、重启次数</td><td>engine</td><td>psutil + 进程句柄</td><td>5 秒</td></tr>
+      <tr><td>登录</td><td>是否已登录 frps、登录失败原因、重连次数</td><td>engine</td><td>日志事件（即时）+ 管理 API（5 秒）</td><td>事件驱动</td></tr>
+      <tr><td>隧道</td><td>每条隧道的运行状态与错误信息</td><td>engine</td><td><code>/api/status</code>（增强）/ 日志（原生）</td><td>5 秒</td></tr>
+      <tr><td>本地服务</td><td>隧道指向的 <code>localIP:localPort</code> 是否可连</td><td>worker</td><td>TCP / HTTP 探测</td><td>30 秒</td></tr>
+      <tr><td>服务端节点</td><td>frps 地址是否可达、延迟、TLS 握手</td><td>worker</td><td>TCP / TLS 探测</td><td>30 秒</td></tr>
+      <tr><td>公网入口</td><td>对外开放的地址能否从外部连通</td><td>worker</td><td>TCP / HTTP(S) 探测</td><td>60 秒</td></tr>
+    </tbody>
+  </table>
+  <p>告警评估每 30 秒一次（beat 调度，见<a href="#h2-9">评估器实现要点</a>）。各层采集间隔与开关可在系统设置 › 监控调整（页面见<a href="modules.html">功能模块</a>）。</p>
+
+  <h2>探测类型</h2>
+  <table>
+    <thead><tr><th>探测</th><th>对象</th><th>方法</th><th>结果字段</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>TCP 连接</td><td>节点 <code>serverAddr:serverPort</code>；本地服务 <code>localIP:localPort</code>；公网入口 <code>serverAddr:remotePort</code></td><td>socket 建连计时</td><td><code>node_up</code> / <code>node_latency_ms</code> / <code>local_port_open</code> / <code>public_port_open</code></td><td>通用基座探测；延迟不可达记 <code>-1</code></td></tr>
+      <tr><td>TLS 握手</td><td>配置了 <code>transport.tls.enable</code> 的节点</td><td>TLS 握手完成计时</td><td><code>node_up</code> / <code>node_latency_ms</code></td><td>仅在 <code>transport.tls.enable</code> 时执行；验证阶段<strong>不校验证书</strong>，只测握手能否完成与耗时</td></tr>
+      <tr><td>HTTP GET（可选）</td><td>http / https 隧道的 <code>customDomains</code> / <code>subdomain</code></td><td>HTTP GET</td><td><code>public_port_open</code> + <code>fm_tunnel.health</code> 详情</td><td><strong>任意 HTTP 响应即视为可达</strong>；其中 2xx / 3xx 记为健康；默认在隧道启用时开启</td></tr>
+      <tr><td>并发与限速</td><td>—</td><td>探测任务进 Celery <code>io</code> 队列，按对象去重、限制并发</td><td>—</td><td>探测失败只影响本层，不阻塞其它采集；并发上限数值「待确认」</td></tr>
+    </tbody>
+  </table>
+  <div class="callout note"><strong>私网地址默认允许</strong>节点与本地服务常在局域网（NAS / 家用服务器场景），探测默认允许对私网地址发起，不做外网地址拦截；是否提供开关「待确认」。各类探测的连接与读取超时默认值「待确认」（建议 TCP 3–5 秒、HTTP 5 秒），与间隔一样可在系统设置调整。</div>
+
+  <h2>指标存储与查询</h2>
+  <p>指标清单与表结构见<a href="database.html">数据库设计</a>：<code>node_latency_ms</code>、<code>node_up</code>、<code>proc_cpu_pct</code>、<code>proc_rss_mb</code>、<code>inst_up</code>、<code>tunnel_up</code>、<code>local_port_open</code>、<code>public_port_open</code>、<code>traffic_in_bytes</code>、<code>traffic_out_bytes</code>、<code>proxy_conns</code>。原始采样<strong>不落 MySQL</strong>，走 Redis 环形缓冲 + 两级聚合。</p>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">写入管线</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-blue"><b>engine / worker 采样</b><span>5s / 30s / 60s</span></div>
+          <span class="dg-h"><i>写入</i></span>
+          <div class="dg-box dg-c-green"><b>Redis 原始序列</b><span>frpmgr:metric:{type}:{id}:{metric} · 48h 环形</span></div>
+          <span class="dg-h"><i>每小时第 5 分钟</i></span>
+          <div class="dg-box dg-c-green"><b>小时聚合</b><span>上一小时 → fm_metric_hourly</span></div>
+        </div>
+        <div class="dg-v"><i>每日</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-green"><b>日聚合</b><span>每日 01:05 → fm_metric_daily</span></div>
+          <span class="dg-h"><i>过期数据</i></span>
+          <div class="dg-box dg-c-amber"><b>清理</b><span>每日 03:10 · 每批 2000 行</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">查询路径（按时间范围）</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>≤ 48 小时</b><span>读原始序列，按桶降采样</span></div>
+          <span class="dg-h"><i>桶内规则</i></span>
+          <div class="dg-box"><b>数值型取桶内平均</b><span>up 类取“1 的占比”作为可用率</span></div>
+        </div>
+        <div class="dg-v"><i>更长时间</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>&gt; 48 小时</b><span>读 fm_metric_hourly / fm_metric_daily</span></div>
+          <div class="dg-box dg-c-amber"><b>聚合产出</b><span>avg / max / min / sum / sample_count</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <h3>保留期</h3>
+  <table>
+    <thead><tr><th>数据</th><th>位置</th><th>保留</th><th>清理方式</th></tr></thead>
+    <tbody>
+      <tr><td>原始指标采样</td><td>Redis 环形缓冲</td><td>48 小时</td><td>写入时裁剪</td></tr>
+      <tr><td>小时聚合</td><td>MySQL <code>fm_metric_hourly</code></td><td>90 天</td><td>每日 03:10 批量删除，每批 2000 行</td></tr>
+      <tr><td>日聚合</td><td>MySQL <code>fm_metric_daily</code></td><td>365 天</td><td>同上</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip"><strong>聚合时刻表</strong>小时聚合每小时第 5 分钟跑上一小时（HH:05）；日聚合每日 01:05；清理每日 03:10。任务执行情况在系统设置 › 后台任务可见，见<a href="#h2-9">评估器实现要点</a>末尾的任务清单。</div>
+
+  <h2>可用性与热力图</h2>
+  <table>
+    <thead><tr><th>口径</th><th>定义</th></tr></thead>
+    <tbody>
+      <tr><td>隧道可用率</td><td>桶内 <code>tunnel_up=1</code> 的采样占比</td></tr>
+      <tr><td>实例可用率</td><td>同口径，用 <code>inst_up</code>（进程存活且已登录）</td></tr>
+      <tr><td>“7 日可用性”</td><td>7×24 小时聚合的均值（首页圆环与隧道排行都用它）</td></tr>
+    </tbody>
+  </table>
+  <p>监控中心的<strong>可用性热力图</strong>：每条隧道一行 × 30 个时间桶（默认按日，即最近 30 天；是否提供小时粒度切换「待确认」），颜色五档：<strong>≥99 / ≥95 / ≥80 / ≥50 / &lt;50</strong>（可用率百分比）。<strong>数据缺失</strong>（实例未运行、无采样）显示为灰色斜纹而不是 0 —— “没在跑”与“跑了但全挂”是两回事，混在一起会谎报可用率。</p>
+
+  <h2>流量数据来源</h2>
+  <div class="callout warn"><strong>诚实原则</strong>frpc 不产生流量数据（<code>metricsServer</code> 的 <code>/metrics</code> 只暴露 Go 运行时指标，见<a href="frp-engine.html">frp 引擎设计</a>）。拿不到的指标，界面明确显示“不可用”及原因，不用估算值冒充 —— 这是设计决策 D8（见<a href="overview.html">项目概览</a>）。</div>
+  <p>唯一的流量来源是<strong>自建 frps 的 dashboard API</strong>（<code>provider_type=self</code> 的节点，配置在 <code>fm_node.dashboard_url / dashboard_user / dashboard_pass_enc</code>，口令加密存储）：</p>
+  <ol>
+    <li>登录 dashboard 换 cookie；</li>
+    <li>读取 <code>serverinfo</code> 与每条代理的 today 入 / 出流量、当前连接数；</li>
+    <li>入库 <code>traffic_in_bytes</code> / <code>traffic_out_bytes</code>（<strong>存增量</strong>）与 <code>proxy_conns</code>；</li>
+    <li>增量 = 相邻两次采样的累计值相减；发现负值（frps 重启后累计值回绕、跨日清零）则<strong>丢弃该轮增量并重建基线</strong>，宁可少记不虚记。</li>
+  </ol>
+  <table>
+    <thead><tr><th>节点类型</th><th>流量数据</th></tr></thead>
+    <tbody>
+      <tr><td>自建 frps</td><td>dashboard API 采集，按隧道画曲线与增量</td></tr>
+      <tr><td>购买的服务 / 购买节点</td><td>不采集；隧道详情显示<strong>“请在服务商面板查看”</strong>；购买节点的 dashboard 三个字段留空</td></tr>
+    </tbody>
+  </table>
+
+  <h2>内置告警规则</h2>
+  <p>规则存 <code>fm_alert_rule</code>（code、threshold、severity、scope、channels、notify_recover），内置以下 14 条：</p>
+  <table>
+    <thead><tr><th>code</th><th>名称</th><th>默认条件</th><th>持续</th><th>级别</th><th>自动恢复</th></tr></thead>
+    <tbody>
+      <tr><td><code>instance_not_running</code></td><td>实例未运行</td><td><code>enabled=true</code> 且 state 不属于 RUNNING / RECONNECTING</td><td>60 秒</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>instance_login_failed</code></td><td>登录失败</td><td><code>login_state=LOGIN_FAILED</code>，或实例进入 ERROR 且 <code>last_error_code</code> 属于登录类（NODE_UNREACHABLE / AUTH_TOKEN_MISMATCH / TLS_MISMATCH / VERSION_UNSUPPORTED）</td><td>60 秒</td><td>critical</td><td>是（人工修复并启动后）</td></tr>
+      <tr><td><code>instance_crash_loop</code></td><td>频繁崩溃</td><td>10 分钟内 <code>restart_count</code> ≥ 5</td><td>10 分钟窗口</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>tunnel_offline</code></td><td>隧道离线</td><td>status ∈ {OFFLINE, START_ERROR, CHECK_FAILED}；其中 START_ERROR <strong>立即触发</strong></td><td>90 秒（START_ERROR 除外）</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>instance_reconnect_storm</code></td><td>重连风暴</td><td>10 分钟内重连 ≥ 10 次</td><td>10 分钟窗口</td><td>warn</td><td>是</td></tr>
+      <tr><td><code>node_unreachable</code></td><td>节点不可达</td><td><code>node_up=0</code> 连续 3 次</td><td>3 个采样</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>node_latency</code></td><td>节点延迟偏高</td><td>5 分钟平均 <code>node_latency_ms</code> &gt; 300</td><td>5 分钟</td><td>warn</td><td>是</td></tr>
+      <tr><td><code>local_service_down</code></td><td>本地服务未监听</td><td>隧道 ONLINE 且 <code>local_port_open=0</code> 连续 3 次</td><td>3 个采样</td><td>warn</td><td>是</td></tr>
+      <tr><td><code>public_endpoint_down</code></td><td>公网入口不可达</td><td><code>public_port_open=0</code> 连续 3 次</td><td>3 个采样</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>engine_offline</code></td><td>引擎离线</td><td>engine 心跳缺失（<code>frpmgr:engine:hb</code> 不存在）；<strong>由 worker 评估</strong>，保证 engine 自己挂了也有人报</td><td>15 秒</td><td>critical</td><td>是</td></tr>
+      <tr><td><code>instance_error</code></td><td>启动失败</td><td>实例进入 ERROR（配置校验失败、程序缺失、不变量失败）</td><td>立即</td><td>critical</td><td><strong>否</strong>（需人工处理后启动）</td></tr>
+      <tr><td><code>invariant_broken</code></td><td>不变量校验失败</td><td>事件 code <code>FRP.INVARIANT_BROKEN</code></td><td>立即</td><td>critical</td><td><strong>否</strong>；同时回传 error 日志到基座</td></tr>
+      <tr><td><code>base_degraded</code></td><td>基座连接异常</td><td>心跳连续失败 5 分钟，或 prism 状态不可达</td><td>5 分钟</td><td>info</td><td>是</td></tr>
+      <tr><td><code>traffic_quota</code></td><td>流量配额</td><td>—（预留，v2 服务商适配器实现后启用）</td><td>—</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip"><strong>规则的边界</strong>所有内置规则均可停用、可改阈值与持续时长（<code>threshold</code>）、可限定对象范围（<code>scope</code>：全部或指定实例 / 隧道 / 节点）；<strong>不可删除</strong> —— 升级时按 code 对齐默认值，避免漏配关键告警。</div>
+
+  <h2>告警事件生命周期</h2>
+  <h3>状态与指纹</h3>
+  <table>
+    <thead><tr><th>状态</th><th>含义</th><th>去向</th></tr></thead>
+    <tbody>
+      <tr><td><code>firing</code></td><td>触发中：条件仍满足</td><td>条件消失 → resolved；人工确认 → acknowledged</td></tr>
+      <tr><td><code>acknowledged</code></td><td>已确认：有人认领（记录 ack_by / ack_at / ack_note）</td><td>条件消失 → resolved；<strong>确认不停止通知</strong></td></tr>
+      <tr><td><code>resolved</code></td><td>已恢复：自动判定（<code>resolved_at</code>），不是人工点的</td><td>保留 180 天后随清理任务删除</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>指纹 = 规则 code + 对象类型 + 对象 id</strong>；同一指纹同时只有一条未恢复事件，期间再次满足条件只更新 <code>last_fired_at</code> 与 <code>notify_count</code>；</li>
+    <li><strong>触发即写事件</strong>（含静默命中与已静音对象 —— 事件照记，只是不发通知）；</li>
+    <li><strong>恢复自动置 resolved</strong>，不依赖人工；</li>
+    <li>静默配置存 <code>fm_alert_silence</code>（匹配对象与可选规则 code、期限、备注），到期自动失效。</li>
+  </ul>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">主路径</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>条件连续满足</b><span>达到持续时长</span></div>
+        <span class="dg-h"><i>触发</i></span>
+        <div class="dg-box dg-c-amber"><b>firing</b><span>写 fm_alert_event</span></div>
+        <span class="dg-h"><i>通知</i></span>
+        <div class="dg-box dg-c-violet"><b>聚合通知</b><span>按渠道投递</span></div>
+        <span class="dg-h"><i>条件消失</i></span>
+        <div class="dg-box dg-c-green"><b>resolved</b><span>自动恢复 · 可选恢复通知</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">分支</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>acknowledged</b><span>确认只记录，不停止通知</span></div>
+        <div class="dg-box dg-c-amber"><b>静默命中</b><span>事件照记 · 不发通知</span></div>
+        <div class="dg-box"><b>critical 30 分钟未确认</b><span>升级再通知一次</span></div>
+        <div class="dg-box"><b>未恢复期间再触发</b><span>更新 last_fired_at，不新建</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h2>通知策略与渠道</h2>
+  <h3>策略</h3>
+  <table>
+    <thead><tr><th>策略</th><th>默认值</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>最小通知间隔</td><td>5 分钟 / 事件</td><td>同一事件 5 分钟内不重复发送</td></tr>
+      <tr><td>同对象聚合窗口</td><td>60 秒</td><td>同一对象 60 秒内的多条触发合并为一条消息</td></tr>
+      <tr><td>critical 升级</td><td>30 分钟未确认</td><td>升级再通知一次（仅一次）</td></tr>
+      <tr><td>恢复通知</td><td>可选</td><td>按规则 <code>notify_recover</code> 开关</td></tr>
+      <tr><td>发送失败重试</td><td>3 次，退避 10s / 30s / 90s</td><td>每次尝试与结果记 <code>fm_notify_log</code>（status / error / cost_ms）</td></tr>
+    </tbody>
+  </table>
+  <h3>渠道</h3>
+  <p>渠道存 <code>fm_notify_channel</code>；配置字段全部加密存储（<code>config_enc</code>，AES-256-GCM），界面显示一律打码。</p>
+  <table>
+    <thead><tr><th>类型</th><th>配置字段</th><th>消息格式</th></tr></thead>
+    <tbody>
+      <tr><td><code>email</code></td><td>SMTP 主机 / 端口 / 账号 / 口令 / 收件人</td><td>文本邮件</td></tr>
+      <tr><td><code>webhook</code></td><td>URL、可选签名密钥</td><td>POST JSON（与消息模板同构）</td></tr>
+      <tr><td><code>wecom</code></td><td>机器人 Webhook 地址</td><td>markdown</td></tr>
+      <tr><td><code>dingtalk</code></td><td>机器人 access_token、加签 secret</td><td>markdown</td></tr>
+      <tr><td><code>feishu</code></td><td>机器人 Webhook 地址、可选签名 secret</td><td>文本卡片</td></tr>
+      <tr><td><code>bark</code></td><td>服务器地址、设备 key</td><td>title + body 推送</td></tr>
+      <tr><td><code>telegram</code></td><td>Bot Token、chat_id</td><td>sendMessage 文本</td></tr>
+    </tbody>
+  </table>
+  <h3>消息模板示例</h3>
+  <pre><code>标题：[FrpManager] 隧道离线
+级别：critical   规则：tunnel_offline
+对象：隧道 web-nas（tcp · 家中NAS:8080 → nas.example.com:6011）
+实例：home-nas（增强模式）
+节点：example-frps-1（自建 · 192.0.2.10:7000）
+时间：2026-12-16 21:05:30（已持续 96 秒）
+详情：https://frpmgr.example.com/#/tunnels</code></pre>
+  <p>通知投递是异步任务：评估器只负责决定“发不发”，发送、重试、记录由队列里的通知任务完成，失败不拖慢评估。</p>
+
+  <h2 id="h2-9">评估器实现要点</h2>
+  <ul>
+    <li>Celery beat 每 30 秒调度 <code>frp.tasks.alerts.evaluate</code>；</li>
+    <li>互斥锁 <code>frpmgr:lock:alert_eval</code>（SET NX）：多 worker 部署时只有持锁者评估，其余直接跳过本轮，<strong>多 worker 安全</strong>；</li>
+    <li>读 Redis 快照：<code>frpmgr:inst:{id}:state</code>、<code>frpmgr:metric:{type}:{id}:{metric}</code>、<code>frpmgr:engine:hb</code>；规则从 <code>fm_alert_rule</code> 读取；</li>
+    <li>写 <code>fm_alert_event</code>（指纹唯一约束在应用层保证），并经 WebSocket 推送 <code>alert.fired</code> / <code>alert.resolved</code>（消息协议见<a href="api.html">API 设计</a>）；</li>
+    <li><code>engine_offline</code> 由 worker 评估（心跳键 TTL 15 秒，不存在即离线）—— engine 进程自己挂掉时，engine 内的任何代码都不会执行，必须由外部进程来报。</li>
+  </ul>
+  <h3>与基座自身告警的关系</h3>
+  <p>基座「业务系统监控」对 FrpManager 的<strong>离线、调用量、异常激增</strong>告警是另一套：面向平台运维，回答“这个系统还活着吗”；本文的告警面向隧道业务，回答“哪条隧道、哪一层出了问题”。两套<strong>互不替代</strong>。基座推送的 <code>alert.fired</code> / <code>alert.recovered</code> Webhook 只记入系统日志，见<a href="prism-integration.html">基座接入</a>。</p>
+  <h3>可观测性自查：后台任务</h3>
+  <p>系统设置 › 「后台任务」页签展示全部周期任务（名称 · 计划 · 最近执行 · 状态 · 耗时，落 <code>fm_job_run</code>），判断“监控为什么没数据”先看这里：</p>
+  <table>
+    <thead><tr><th>名称</th><th>计划</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><code>probe.nodes</code></td><td>每 30 秒</td><td>节点 TCP / TLS 探测 → <code>node_up</code>、<code>node_latency_ms</code></td></tr>
+      <tr><td><code>probe.local</code></td><td>每 30 秒</td><td>本地服务端口探测 → <code>local_port_open</code></td></tr>
+      <tr><td><code>probe.public</code></td><td>每 60 秒</td><td>公网入口探测 → <code>public_port_open</code></td></tr>
+      <tr><td><code>metrics.traffic</code></td><td>每 60 秒</td><td>仅自建 frps：dashboard 流量与连接数采集</td></tr>
+      <tr><td><code>metrics.aggregate_hourly</code></td><td>每小时第 5 分钟</td><td>上一小时原始采样 → <code>fm_metric_hourly</code></td></tr>
+      <tr><td><code>metrics.aggregate_daily</code></td><td>每日 01:05</td><td>→ <code>fm_metric_daily</code></td></tr>
+      <tr><td><code>cleanup.run</code></td><td>每日 03:10</td><td>过期数据按保留期批量删除（每批 2000 行）</td></tr>
+      <tr><td><code>frp.tasks.alerts.evaluate</code></td><td>每 30 秒</td><td>告警评估：规则匹配、事件写库、WS 推送、通知投递</td></tr>
+      <tr><td><code>prism.poll_changes</code></td><td>每分钟</td><td>基座变更流水（游标拉取：人员 / 授权）</td></tr>
+      <tr><td><code>prism.pull_log_policy</code></td><td>每 5 分钟</td><td>拉取基座下发的日志回传策略</td></tr>
+    </tbody>
+  </table>
+  <div class="callout note"><strong>不在表里的两件事</strong>基座心跳（60 秒）与日志回传由 web 进程内线程执行，不经过 beat，因此不出现在后台任务表；engine 的采集与轮询是它自己循环里的线程，同样不在 Celery 任务之列。</div>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

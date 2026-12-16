@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据库设计 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>数据库设计</h1>
+  <p class="lead">表结构、关系、索引、保留期，以及 Redis 里的键。MySQL 是唯一业务数据库；Redis 承担缓存、队列、实时状态与原始指标。</p>
+
+  <h2>建表规范</h2>
+  <ul>
+    <li>引擎 InnoDB，字符集 <code>utf8mb4</code>，排序规则 <code>utf8mb4_0900_ai_ci</code>；</li>
+    <li>主键统一 <code>id</code> 自增（bigint），业务编号与主键分离；</li>
+    <li>每张表带五个基础字段：<code>del_flag</code>（逻辑删除）、<code>create_by</code>、<code>create_time</code>、<code>update_by</code>、<code>update_time</code>；时间存本地秒级，<code>USE_TZ=False</code>；</li>
+    <li>业务数据一律逻辑删除；运行时态表（事件、指标、日志）按保留期物理清理；</li>
+    <li>表前缀 <code>fm_</code>；布尔用 <code>tinyint(1)</code>；枚举用 <code>varchar(16)</code> 存编码（可读、便于排查），不用魔法数字；</li>
+    <li>JSON 字段用 MySQL <code>json</code> 类型；含敏感信息的列（口令、token）存 AES-256-GCM 密文，列名以 <code>_enc</code> 结尾。</li>
+  </ul>
+  <p>下文字段表省略五个基础字段。</p>
+
+  <h2>关系总览</h2>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">系统域</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>fm_user</b><span>sso_user_id 绑定基座</span></div>
+        <span class="dg-h"><i>N:N</i></span>
+        <div class="dg-box dg-c-blue"><b>fm_role</b><span>perms 权限串</span></div>
+        <span class="dg-h"><i>写入</i></span>
+        <div class="dg-box"><b>fm_login_log</b><span>fm_operation_log</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">frp 域</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-violet"><b>fm_node</b><span>frps 服务端</span></div>
+        <span class="dg-h"><i>1:N</i></span>
+        <div class="dg-box dg-c-violet"><b>fm_instance</b><span>一个 frpc 进程</span></div>
+        <span class="dg-h"><i>1:N</i></span>
+        <div class="dg-box dg-c-violet"><b>fm_tunnel</b><span>代理 / visitor</span></div>
+        <span class="dg-h"><i>1:N</i></span>
+        <div class="dg-box"><b>fm_instance_event</b><span>事件流</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">配置与程序</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>fm_config</b><span>配置文件家族</span></div>
+        <span class="dg-h"><i>1:N</i></span>
+        <div class="dg-box dg-c-green"><b>fm_config_version</b><span>每个版本的原件</span></div>
+        <span class="dg-h"><i>引用</i></span>
+        <div class="dg-box"><b>fm_instance</b><span>config_version_id</span></div>
+        <span class="dg-h"><i>N:1</i></span>
+        <div class="dg-box dg-c-green"><b>fm_binary</b><span>frpc 程序</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">观测域</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>fm_metric_hourly / daily</b><span>聚合指标</span></div>
+        <div class="dg-box dg-c-amber"><b>fm_alert_rule</b><span>规则</span></div>
+        <span class="dg-h"><i>触发</i></span>
+        <div class="dg-box dg-c-amber"><b>fm_alert_event</b><span>事件</span></div>
+        <span class="dg-h"><i>发送</i></span>
+        <div class="dg-box dg-c-amber"><b>fm_notify_channel / log</b><span>渠道与发送记录</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h2>系统域</h2>
+
+  <h3>fm_user · 用户（含影子用户）</h3>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>username</td><td>varchar(64) UK</td><td>登录名，与基座一致</td></tr>
+      <tr><td>nickname / email / phone / avatar</td><td>varchar / varchar(128) / varchar(32) / varchar(255)</td><td>来自基座快照</td></tr>
+      <tr><td>password</td><td>varchar(128)</td><td>影子用户存“不可用口令”标记，只能经登录互通进入</td></tr>
+      <tr><td>status</td><td>tinyint(1)</td><td>启用状态；基座停用时同步置 0</td></tr>
+      <tr><td>is_superuser</td><td>tinyint(1)</td><td>超级管理员，绕过权限判断</td></tr>
+      <tr><td>sso_user_id</td><td>bigint NULL UK</td><td>基座用户 id，未绑定的本地账号为空</td></tr>
+      <tr><td>dept_id / dept_name</td><td>bigint / varchar(64)</td><td>部门快照（仅展示）</td></tr>
+      <tr><td>last_login / last_login_ip</td><td>datetime / varchar(64)</td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <h3>fm_role · 角色　｜　fm_user_role · 用户角色</h3>
+  <p><code>fm_role</code>：<code>name</code>（UK）、<code>code</code>（UK，如 <code>R_ADMIN</code>）、<code>perms</code>（json，权限串数组）、<code>status</code>、<code>sort</code>、<code>remark</code>。内置三个角色不可删除。<code>fm_user_role</code>：<code>user_id</code>、<code>role_id</code>，UK(user_id, role_id)。</p>
+
+  <h3>fm_login_log · 登录日志</h3>
+  <p><code>username</code>、<code>way</code>（<code>sso</code> / <code>local</code>）、<code>ok</code>、<code>msg_code</code>（失败原因码）、<code>ip</code>、<code>ip_location</code>、<code>user_agent</code>（varchar 250）。</p>
+
+  <h3>fm_operation_log · 操作日志</h3>
+  <p><code>user_id</code>、<code>username</code>、<code>module</code>（如 <code>frp.instance</code>）、<code>action</code>（如 <code>instance.start</code>）、<code>method</code>、<code>path</code>、<code>target</code>（操作对象，如 <code>inst:home-nas</code>）、<code>ok</code>、<code>code</code>、<code>msg_code</code>、<code>params</code>（text，已打码，≤ 2000）、<code>ip</code>、<code>cost_ms</code>、<code>trace_id</code>。字段与基座回传字段一一对应，见<a href="prism-integration.html">基座接入</a>。</p>
+
+  <h3>fm_setting · 参数</h3>
+  <p><code>key</code>（varchar(64) UK，点分命名如 <code>engine.defaultRunMode</code>）、<code>value</code>（json）、<code>kind</code>（<code>string / int / bool / json</code>）、<code>name</code>、<code>remark</code>、<code>is_public</code>（是否允许匿名读取，如系统名称）。含密钥的配置不走这张表，一律走环境变量。</p>
+
+  <h2>frp 域</h2>
+
+  <h3>fm_node · 节点（frps 服务端）</h3>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>name</td><td>varchar(64)</td><td>显示名</td></tr>
+      <tr><td>host / port</td><td>varchar(255) / int</td><td>UK(host, port)；由配置的 <code>serverAddr/serverPort</code> 自动归并</td></tr>
+      <tr><td>provider_name</td><td>varchar(64)</td><td>服务商名称</td></tr>
+      <tr><td>provider_type</td><td>varchar(16)</td><td><code>self</code> 自建 / <code>purchased</code> 购买</td></tr>
+      <tr><td>region / protocol / tls_enabled</td><td>varchar(32) / varchar(16) / tinyint(1)</td><td>从首个引用它的配置推断，可手工修正</td></tr>
+      <tr><td>dashboard_url / dashboard_user / dashboard_pass_enc</td><td>varchar(255) / varchar(64) / text</td><td>自建节点的 frps dashboard，用于采集流量；口令加密存储</td></tr>
+      <tr><td>status / latency_ms / last_probe_at</td><td>varchar(16) / int / datetime</td><td><code>reachable / unreachable / unknown</code></td></tr>
+      <tr><td>geo</td><td>json</td><td>归属地（可选）</td></tr>
+      <tr><td>expire_at</td><td>date NULL</td><td>购买节点的套餐到期日</td></tr>
+      <tr><td>note</td><td>varchar(255)</td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <h3>fm_config · 配置文件家族</h3>
+  <p><code>name</code>（UK）、<code>format</code>（<code>toml / ini / yaml / json</code>）、<code>current_version_id</code>、<code>node_id</code>、<code>status</code>（<code>active</code> 使用中 / <code>draft</code> 草稿 / <code>archived</code> 已归档 / <code>invalid</code> 校验失败）。</p>
+
+  <h3>fm_config_version · 配置版本（原件）</h3>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>config_id / version_no</td><td>bigint / int</td><td>UK(config_id, version_no)，从 1 递增</td></tr>
+      <tr><td>sha256</td><td>char(64)</td><td>UK(config_id, sha256)：同一文件重复导入不产生新版本</td></tr>
+      <tr><td>size / path</td><td>int / varchar(255)</td><td>字节数；相对数据目录的路径</td></tr>
+      <tr><td>source</td><td>varchar(16)</td><td><code>upload / paste / url / zip</code></td></tr>
+      <tr><td>summary</td><td>json</td><td>解析摘要：公共段概览、隧道数与类型、全名列表（供预检与对比）</td></tr>
+      <tr><td>token_enc / has_token</td><td>text / tinyint(1)</td><td>识别到的 <code>auth.token</code> 密文（用于打码显示与一致性比对）</td></tr>
+      <tr><td>diff_summary</td><td>json</td><td>相对上一版本的变更摘要（新增 / 删除 / 修改的隧道）</td></tr>
+    </tbody>
+  </table>
+
+  <h3>fm_instance · 实例</h3>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>name</td><td>varchar(64) UK</td><td>实例名，默认取配置文件名</td></tr>
+      <tr><td>config_id / config_version_id</td><td>bigint</td><td>使用的配置家族与固定版本</td></tr>
+      <tr><td>binary_id / node_id</td><td>bigint</td><td>使用的 frpc 程序、连接的节点</td></tr>
+      <tr><td>run_mode</td><td>varchar(16)</td><td><code>native</code> 原生 / <code>enhanced</code> 增强</td></tr>
+      <tr><td>enabled</td><td>tinyint(1)</td><td><strong>期望状态</strong>：为真表示应保持运行（engine 启动、开机后自动拉起）。唯一的启停开关</td></tr>
+      <tr><td>state</td><td>varchar(16)</td><td>运行时状态：<code>STOPPED / STARTING / RUNNING / RECONNECTING / STOPPING / BACKOFF / CRASHED / ERROR / UNKNOWN</code></td></tr>
+      <tr><td>login_state</td><td>varchar(16)</td><td><code>LOGGED_IN / NOT_LOGGED_IN / LOGIN_FAILED</code></td></tr>
+      <tr><td>pid / started_at</td><td>int NULL / datetime NULL</td><td>当前进程</td></tr>
+      <tr><td>exit_code / restart_count</td><td>int NULL / int</td><td>最近一次退出码；自上次稳定以来的重启次数</td></tr>
+      <tr><td>last_error_code / last_error_msg</td><td>varchar(32) / varchar(512)</td><td>最近一次错误（已脱敏）</td></tr>
+      <tr><td>admin_port / admin_user / admin_pass_enc</td><td>int / varchar(32) / text</td><td>管理 API（增强模式），端口取自 7401–7499</td></tr>
+      <tr><td>overlay</td><td>json</td><td>叠加项：<code>{"logLevel": "", "loginFailExit": null}</code>（空值 = 沿用原件）</td></tr>
+      <tr><td>tags / note</td><td>json / varchar(255)</td><td>标签、备注</td></tr>
+    </tbody>
+  </table>
+  <p>索引：<code>node_id</code>、<code>state</code>、<code>enabled</code>。</p>
+
+  <h3>fm_tunnel · 隧道</h3>
+  <table>
+    <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>instance_id / config_version_id</td><td>bigint</td><td>所属实例；由哪个版本解析而来</td></tr>
+      <tr><td>name / full_name</td><td>varchar(128)</td><td><strong>原名</strong>（逐字符来自配置）/ <code>{user}.{name}</code>。UK(instance_id, kind, name)</td></tr>
+      <tr><td>kind / type</td><td>varchar(16)</td><td><code>proxy / visitor</code>；<code>tcp / udp / http / https / tcpmux / stcp / sudp / xtcp</code></td></tr>
+      <tr><td>local_ip / local_port / remote_port</td><td>varchar(64) / int / int NULL</td><td>本地地址与远程端口</td></tr>
+      <tr><td>custom_domains / subdomain</td><td>json / varchar(128)</td><td>http / https / tcpmux 的域名</td></tr>
+      <tr><td>plugin_type</td><td>varchar(32)</td><td>plugin 类型，无则为空</td></tr>
+      <tr><td>enabled_in_config</td><td>tinyint(1)</td><td>配置里是否启用（<code>enabled</code> 字段 / <code>start</code> 列表）</td></tr>
+      <tr><td>status / status_err</td><td>varchar(16) / varchar(512)</td><td><code>ONLINE / OFFLINE / START_ERROR / CHECK_FAILED / UNKNOWN / DISABLED</code>；frpc 给出的错误原文（已脱敏）</td></tr>
+      <tr><td>remote_addr</td><td>varchar(255)</td><td>对外地址：<code>host:remotePort</code> 或 <code>https://domain</code></td></tr>
+      <tr><td>health</td><td>json</td><td>最近一次本地服务 / 公网入口探测结果</td></tr>
+    </tbody>
+  </table>
+  <p>索引：<code>config_version_id</code>、<code>status</code>、<code>full_name</code>。实例切换配置版本时，隧道表按新版本<strong>整体重建</strong>（同一事务内先删后插，保留 <code>id</code> 以外的全部历史交给事件表）。</p>
+
+  <h3>fm_instance_event · 事件流</h3>
+  <p><code>instance_id</code>、<code>tunnel_id</code>（NULL）、<code>level</code>（<code>info / warn / error</code>）、<code>kind</code>（<code>lifecycle / login / proxy / config / alert / system</code>）、<code>code</code>（如 <code>AUTH_TOKEN_MISMATCH</code>）、<code>message</code>（varchar 512，已脱敏）、<code>raw</code>（text，已脱敏的原始行）、<code>occurred_at</code>。索引 (instance_id, occurred_at)、(instance_id, kind)。</p>
+
+  <h2>观测域</h2>
+
+  <h3>fm_metric_hourly / fm_metric_daily · 聚合指标</h3>
+  <p>两张表结构相同：<code>target_type</code>（<code>node / instance / tunnel</code>）、<code>target_id</code>、<code>metric</code>、<code>t</code>（整点 / 整日）、<code>val_avg / val_max / val_min / val_sum</code>（double）、<code>sample_count</code>。UK(target_type, target_id, metric, t)。原始采样不落库，见“Redis 键”。指标清单：</p>
+  <table>
+    <thead><tr><th>metric</th><th>对象</th><th>含义</th><th>采集者</th></tr></thead>
+    <tbody>
+      <tr><td><code>node_latency_ms</code></td><td>node</td><td>TCP 连接延迟；不可达记 <code>-1</code></td><td>worker</td></tr>
+      <tr><td><code>node_up</code></td><td>node</td><td>本轮探测是否可达（0/1）</td><td>worker</td></tr>
+      <tr><td><code>proc_cpu_pct</code> / <code>proc_rss_mb</code></td><td>instance</td><td>frpc 进程 CPU、常驻内存</td><td>engine</td></tr>
+      <tr><td><code>inst_up</code></td><td>instance</td><td>进程存活且已登录（0/1）</td><td>engine</td></tr>
+      <tr><td><code>tunnel_up</code></td><td>tunnel</td><td>隧道在线（0/1）</td><td>engine</td></tr>
+      <tr><td><code>local_port_open</code></td><td>tunnel</td><td>本地服务端口可连（0/1）</td><td>worker</td></tr>
+      <tr><td><code>public_port_open</code></td><td>tunnel</td><td>公网入口可连（0/1）</td><td>worker</td></tr>
+      <tr><td><code>traffic_in_bytes</code> / <code>traffic_out_bytes</code></td><td>tunnel</td><td>累计流量（仅自建 frps；存增量）</td><td>worker</td></tr>
+      <tr><td><code>proxy_conns</code></td><td>tunnel</td><td>当前连接数（仅自建 frps）</td><td>worker</td></tr>
+    </tbody>
+  </table>
+
+  <h3>fm_alert_rule · 告警规则</h3>
+  <p><code>name</code>（UK）、<code>code</code>（内置规则键，见<a href="monitoring.html">监控与告警</a>）、<code>enabled</code>、<code>scope</code>（json：全部或指定的实例 / 隧道 / 节点 id）、<code>threshold</code>（json：阈值与连续时长）、<code>severity</code>（<code>critical / warn / info</code>）、<code>channels</code>（json：通知渠道 id）、<code>notify_recover</code>（恢复时是否通知）、<code>remark</code>。</p>
+
+  <h3>fm_alert_event · 告警事件</h3>
+  <p><code>rule_id</code>、<code>fingerprint</code>（规则 + 对象，同一指纹同时只有一条未恢复事件）、<code>severity</code>、<code>state</code>（<code>firing / acknowledged / resolved</code>）、<code>title</code>、<code>detail</code>、<code>target_type / target_id</code>、<code>first_fired_at / last_fired_at / resolved_at</code>、<code>ack_by / ack_at / ack_note</code>、<code>notify_count / last_notified_at</code>。索引 (state, severity)、(fingerprint, state)。</p>
+
+  <h3>fm_alert_silence · 静默</h3>
+  <p><code>match</code>（json：对象类型与 id、可选的规则 code）、<code>until</code>、<code>created_by</code>、<code>note</code>。</p>
+
+  <h3>fm_notify_channel · 通知渠道　｜　fm_notify_log · 发送记录</h3>
+  <p><code>fm_notify_channel</code>：<code>name</code>、<code>type</code>（<code>email / webhook / wecom / dingtalk / feishu / bark / telegram</code>）、<code>config_enc</code>（text，地址、账号、口令等全部加密）、<code>options</code>（json，非敏感项）、<code>enabled</code>、<code>last_status / last_error / last_sent_at</code>。<code>fm_notify_log</code>：<code>channel_id</code>、<code>event_id</code>、<code>status</code>、<code>error</code>、<code>cost_ms</code>。</p>
+
+  <h3>fm_job_run · 周期任务执行记录</h3>
+  <p><code>name</code>、<code>started_at / finished_at</code>、<code>status</code>（<code>running / success / failed</code>）、<code>duration_ms</code>、<code>summary</code>（json）。索引 (name, started_at)。</p>
+
+  <h2>保留期与清理</h2>
+  <table>
+    <thead><tr><th>数据</th><th>位置</th><th>保留</th><th>清理方式</th></tr></thead>
+    <tbody>
+      <tr><td>原始指标采样</td><td>Redis 环形缓冲</td><td>48 小时</td><td>写入时裁剪</td></tr>
+      <tr><td>小时聚合 / 日聚合</td><td>MySQL</td><td>90 天 / 365 天</td><td>每日 03:10 批量删除，每批 2000 行</td></tr>
+      <tr><td>实例事件</td><td>MySQL</td><td>90 天</td><td>同上</td></tr>
+      <tr><td>操作日志 / 登录日志</td><td>MySQL</td><td>180 天</td><td>同上（审计留底，不可缩短到基座回传保留期之下）</td></tr>
+      <tr><td>已恢复的告警事件 / 发送记录 / 任务记录</td><td>MySQL</td><td>180 / 30 / 30 天</td><td>同上</td></tr>
+      <tr><td>frpc 日志文件</td><td>var/logs/frpc</td><td>10MB × 5 轮转</td><td>RotatingFileHandler</td></tr>
+      <tr><td>配置原件</td><td>var/configs</td><td>永久（随配置删除而删除）</td><td>删除配置时物理删除目录</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Redis 键</h2>
+  <p>所有键统一前缀 <code>frpmgr:</code>（Celery 队列键除外）。</p>
+  <table>
+    <thead><tr><th>键</th><th>类型</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>frpmgr:engine:hb</code></td><td>string，TTL 15s</td><td>engine 心跳；不存在即视为离线</td></tr>
+      <tr><td><code>frpmgr:engine:cmd</code></td><td>pub/sub</td><td>控制面 → engine 的唤醒指令</td></tr>
+      <tr><td><code>frpmgr:engine:state</code></td><td>pub/sub</td><td>engine → WebSocket 的状态变更</td></tr>
+      <tr><td><code>frpmgr:inst:{id}:state</code></td><td>hash</td><td>实例运行时快照（状态、PID、登录、隧道状态），API 与页面读取</td></tr>
+      <tr><td><code>frpmgr:inst:{id}:log</code></td><td>list（≤ 500）</td><td>实时尾随用的日志环形缓冲</td></tr>
+      <tr><td><code>frpmgr:metric:{type}:{id}:{metric}</code></td><td>list</td><td>原始采样环形缓冲（48 小时）</td></tr>
+      <tr><td><code>frpmgr:prism:sid:{sid}</code></td><td>string，TTL 60s</td><td>会话校验缓存</td></tr>
+      <tr><td><code>frpmgr:prism:revoked:{sid}</code></td><td>string，TTL 24h</td><td>被基座结束的会话黑名单</td></tr>
+      <tr><td><code>frpmgr:prism:delivery:{key}</code></td><td>string，TTL 24h</td><td>Webhook 幂等</td></tr>
+      <tr><td><code>frpmgr:prism:cursor</code></td><td>string</td><td>变更流水游标（<code>PRISM_OPEN_CURSOR_KEY</code> 指向此键）</td></tr>
+      <tr><td><code>frpmgr:shipper:stats</code></td><td>hash</td><td>回传统计（已发送 / 失败 / 丢弃 / 缓冲）</td></tr>
+      <tr><td><code>frpmgr:lock:{name}</code></td><td>string，SET NX</td><td>任务互斥锁</td></tr>
+    </tbody>
+  </table>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

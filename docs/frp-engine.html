@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>frp 引擎设计（配置 · 进程 · 程序） · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>frp 引擎设计（配置 · 进程 · 程序）</h1>
+  <p class="lead">系统的心脏：配置文件怎么进来而不被改坏、frpc 进程怎么启动与守护、多个版本的 frpc 程序怎么管理。全程围绕一条红线：<strong>隧道身份逐字符不变</strong>。</p>
+
+  <h2>引擎要回答的三个问题</h2>
+  <table>
+    <thead><tr><th>问题</th><th>答案</th><th>本文小节</th></tr></thead>
+    <tbody>
+      <tr><td>配置怎么进来？</td><td>原件只读保存；需要增强能力时另生成派生配置，只叠加白名单内的本地键，并用不变量校验兜底</td><td>配置模型 · 隧道身份不变量</td></tr>
+      <tr><td>进程怎么起、怎么守护？</td><td>独立 engine 守护进程按期望状态对齐；启动前检查、崩溃退避重启、日志事件提取</td><td>运行模式 · 实例生命周期 · 日志采集</td></tr>
+      <tr><td>frpc 版本怎么管？</td><td>程序库：多版本并存、校验、按实例指定；导入时判断配置与程序是否匹配</td><td>frpc 程序管理</td></tr>
+    </tbody>
+  </table>
+
+  <h2>核实过的 frpc 事实</h2>
+  <p>以下结论来自 2026-12 的 frp 上游源码（dev 分支，同期最新发布版 v0.72.1），是引擎设计的依据。不同版本的行为差异由预检按实际程序版本检测。</p>
+  <table>
+    <thead><tr><th>事实</th><th>对设计的影响</th></tr></thead>
+    <tbody>
+      <tr><td>命令行只有 <code>-c/--config</code>、<code>--config_dir</code>、<code>-v</code>、<code>--strict_config</code>（默认开启）、<code>--allow-unsafe</code>；<strong>没有</strong>服务端地址、token 之类的覆盖参数</td><td>管理增强项不能靠命令行注入，只能写进配置文件 → 引出“派生配置”</td></tr>
+      <tr><td>子命令 <code>frpc verify -c &lt;文件&gt;</code> 做语法与校验，不连接服务端</td><td>作为启动前检查，零副作用</td></tr>
+      <tr><td>配置格式按扩展名识别：<code>.toml</code> / <code>.yaml</code> / <code>.yml</code> / <code>.json</code>；旧版 INI 按内容识别后会转换并打印“已废弃”警告</td><td>四种格式都能导入；INI 原件仍可直接运行</td></tr>
+      <tr><td>管理 API 由公共段 <code>webServer</code> 开启（<code>addr / port / user / password</code>），路由：<code>/healthz</code>、<code>GET /api/status</code>、<code>GET|PUT /api/config</code>、<code>GET /api/reload</code>、<code>POST /api/stop</code>、<code>GET /api/proxy/{name}/config</code>、<code>GET /api/visitor/{name}/config</code></td><td>增强模式的数据源：<code>/api/status</code> 给出每条隧道的状态与错误，<code>/api/reload</code> 支撑热重载</td></tr>
+      <tr><td>代理运行状态共六种：<code>new</code>、<code>wait start</code>、<code>start error</code>、<code>running</code>、<code>check failed</code>、<code>closed</code></td><td>映射为系统的隧道状态，见“管理 API 轮询”</td></tr>
+      <tr><td><code>loginFailExit</code> 为真时首次登录失败即退出（日志：<code>login to the server failed: … With loginFailExit enabled, no additional retries will be attempted</code>）；为假时持续重试（间隔上限 10 秒，控制连接断开后 20 秒）</td><td>节点抖动场景建议叠加为 <code>false</code>，让 frpc 自己重连而不是退出重来</td></tr>
+      <tr><td>登录成功日志：<code>login to server success, get run id [xxx]</code></td><td>作为“已登录”的判定依据（原生模式唯一依据）</td></tr>
+      <tr><td><code>metricsServer</code> 的 <code>/metrics</code> 只暴露 Go 运行时指标，不含代理与流量数据</td><td>frpc 侧拿不到流量；流量只来自自建 frps 的 dashboard</td></tr>
+      <tr><td>公共段含 <code>start</code>（只启动列出的代理）与代理级 <code>enabled</code> 字段；<code>includes</code> 可引入子配置文件</td><td>两者都属于隧道身份的一部分，叠加项绝不触碰；<code>includes</code> 需在导入时一并展开</td></tr>
+      <tr><td>代理类型：<code>tcp / udp / http / https / tcpmux / stcp / sudp / xtcp</code>，另有 <code>[[visitors]]</code>；plugin 含 <code>http_proxy / socks5 / static_file / unix_domain_socket / http2https / https2http / https2https / http2http / tls2raw / virtual_net</code></td><td>全部原样支持，不做类型白名单限制</td></tr>
+    </tbody>
+  </table>
+
+  <h2>配置模型：原件 · 叠加项 · 派生配置</h2>
+
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">导入</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>用户文件</b><span>toml / ini / yaml / json（+ 附件）</span></div>
+        <span class="dg-h"><i>逐字节保存</i></span>
+        <div class="dg-box dg-c-green"><b>原件 original</b><span>只读 · SHA-256 · 0600</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">加工</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box"><b>原件</b><span>不改任何字符</span></div>
+        <span class="dg-h"><i>⊕</i></span>
+        <div class="dg-box dg-c-amber"><b>叠加项 overlay</b><span>仅白名单键 · 本地行为</span></div>
+        <span class="dg-h"><i>无损改写</i></span>
+        <div class="dg-box dg-c-violet"><b>派生配置 derived</b><span>实际交给 frpc</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">校验</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>① 静态比对</b><span>服务端可见投影相等</span></div>
+        <div class="dg-box dg-c-green"><b>② frpc verify</b><span>程序自检通过</span></div>
+        <div class="dg-box dg-c-green"><b>③ 运行时比对</b><span>frpc 实际加载的配置</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">运行</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>原生模式</b><span>frpc -c 原件</span></div>
+        <div class="dg-box dg-c-amber"><b>增强模式</b><span>frpc -c 派生配置</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h3>原件</h3>
+  <ul>
+    <li>导入时写入 <code>var/configs/&lt;config_id&gt;/v&lt;n&gt;/original.&lt;ext&gt;</code>，内容与用户提交的逐字节一致，权限 0600，记录 SHA-256；</li>
+    <li>压缩包导入时保留内部目录结构到同目录 <code>files/</code>，证书、私钥、<code>includes</code> 引用的子配置都能按相对路径找到；</li>
+    <li>原件<strong>永不修改</strong>。服务商下发了新文件就是新版本（<code>v&lt;n+1&gt;</code>），旧版本保留用于对比与回滚。</li>
+  </ul>
+
+  <h3>解析与中间表示</h3>
+  <p>四种格式统一解析成中间表示 <code>ParsedConfig</code>（公共段、代理列表、visitor 列表、<code>includes</code> 列表），后续预检、展示、比对都基于它。解析规则：</p>
+  <table>
+    <thead><tr><th>格式</th><th>识别方式</th><th>解析库</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>TOML</td><td>扩展名，失败则内容嗅探</td><td>tomlkit</td><td>保留注释与格式的文档树，叠加时直接在其上改键</td></tr>
+      <tr><td>YAML</td><td>扩展名</td><td>PyYAML（round-trip 模式）</td><td>键名与 TOML 一致（camelCase）</td></tr>
+      <tr><td>JSON</td><td>扩展名 / 首字符</td><td>stdlib json</td><td>同上</td></tr>
+      <tr><td>INI（旧格式）</td><td>内容含 <code>[common]</code> 或下划线键名</td><td>configparser + 键名映射表</td><td>snake_case → camelCase 映射与 frp 自带的旧格式转换规则保持一致</td></tr>
+    </tbody>
+  </table>
+  <p>解析报错时只报告<strong>行列号与原因</strong>，绝不回显出错的那一行内容（里面可能有 token）。</p>
+
+  <h3>叠加白名单</h3>
+  <p>叠加项是唯一允许与原件合并的内容，限定为<strong>只影响 frpc 本地行为、不会发给 frps</strong> 的键：</p>
+  <table>
+    <thead><tr><th>键</th><th>作用</th><th>默认值</th><th>服务端可见</th></tr></thead>
+    <tbody>
+      <tr><td><code>webServer.addr</code></td><td>管理 API 监听地址</td><td><code>127.0.0.1</code>（锁定，不可改）</td><td>否</td></tr>
+      <tr><td><code>webServer.port</code></td><td>管理 API 端口</td><td>从 7401–7499 自动分配</td><td>否</td></tr>
+      <tr><td><code>webServer.user / password</code></td><td>管理 API 口令</td><td>随机生成，加密存储</td><td>否</td></tr>
+      <tr><td><code>log.to</code></td><td>日志输出</td><td><code>console</code>（由平台采集并落文件）</td><td>否</td></tr>
+      <tr><td><code>log.disablePrintColor</code></td><td>关闭日志颜色码</td><td><code>true</code></td><td>否</td></tr>
+      <tr><td><code>log.level</code></td><td>日志级别</td><td>沿用原件；用户可改</td><td>否</td></tr>
+      <tr><td><code>loginFailExit</code></td><td>首次登录失败是否退出</td><td>沿用原件；可改为 <code>false</code></td><td>否</td></tr>
+    </tbody>
+  </table>
+  <h4>锁定字段（任何路径都不可改写）</h4>
+  <p><code>user</code>、<code>auth.*</code>、<code>serverAddr</code>、<code>serverPort</code>、<code>transport.*</code>、<code>metadatas</code>、<code>natHoleStunServer</code>、<code>dnsServer</code>、<code>udpPacketSize</code>、<code>featureGates</code>、<code>start</code>、<code>includes</code>，以及 <code>[[proxies]]</code>、<code>[[visitors]]</code> 的全部内容。</p>
+  <p>这些字段里若缺少必填项（例如没有 <code>serverAddr</code>），预检直接<strong>阻断</strong>，而不是替用户补一个默认值 —— 补默认值同样是一种改写。</p>
+
+  <h3>派生配置生成算法</h3>
+  <pre><code>def build_derived(original: ParsedConfig, overlay: Overlay) -&gt; Document:
+    doc = original.doc                      # tomlkit 文档树（注释、顺序原样保留）
+    ws = doc.setdefault("webServer", table())
+    ws["addr"], ws["port"] = "127.0.0.1", overlay.admin_port
+    ws["user"], ws["password"] = "fm", overlay.admin_password
+    log = doc.setdefault("log", table())
+    log["to"], log["disablePrintColor"] = "console", True
+    if overlay.log_level:      log["level"] = overlay.log_level
+    if overlay.login_fail_exit is not None:
+        doc["loginFailExit"] = overlay.login_fail_exit
+    assert invariant(original.doc, doc)     # 不相等则抛 FRP.INVARIANT_BROKEN
+    return doc</code></pre>
+  <p>非 TOML 原件在增强模式下先无损转换为 TOML 文档树再叠加（INI 走键名映射），转换本身也必须通过不变量校验。</p>
+
+  <h2>隧道身份不变量</h2>
+
+  <h3>定义</h3>
+  <p>把一份配置里<strong>所有会被 frpc 发送给 frps 的内容</strong>提取出来，称为“服务端可见投影”：</p>
+  <pre><code>Projection = {
+  user, auth, serverAddr, serverPort, transport, metadatas,
+  natHoleStunServer, dnsServer, udpPacketSize, featureGates, start, includes,
+  proxies:   [ 代理的全部字段，按出现顺序 ],
+  visitors:  [ visitor 的全部字段，按出现顺序 ],
+}</code></pre>
+  <p><strong>不变量</strong>：原件与派生配置的 <code>Projection</code> 深度相等（端口等数值做类型归一后比较），且代理的全名列表 <code>["{user}.{name}", …]</code> 顺序一致。</p>
+
+  <h3>三道校验</h3>
+  <table>
+    <thead><tr><th>#</th><th>时机</th><th>做法</th><th>失败时</th></tr></thead>
+    <tbody>
+      <tr><td>①</td><td>生成派生配置后、启动前</td><td>Python 侧按定义比对两份投影</td><td>拒绝启动，<code>FRP.INVARIANT_BROKEN</code>，属于程序缺陷，需要告警</td></tr>
+      <tr><td>②</td><td>启动前</td><td>用实例指定的 frpc 程序执行 <code>frpc verify -c 派生配置</code></td><td>阻断，展示 frpc 给出的错误位置</td></tr>
+      <tr><td>③</td><td>启动后（增强模式）</td><td>调用 <code>GET /api/config</code> 取 frpc <strong>实际加载</strong>的配置，提取代理名列表与原件比对</td><td>把实例标为 <code>ERROR</code> 并告警，隧道不视为在线</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip"><strong>给用户的可见保证</strong>导入向导第二步会直接展示“隧道名称 N 个，导入前后逐字符一致”的检查结果，以及每个名字的全名列表；实例详情的“配置”页签能看到原件与派生配置的差异 —— 差异里只会出现 <code>[webServer]</code> 与 <code>[log]</code> 两组本地键。</div>
+
+  <h3>冲突检测（提示而非改名）</h3>
+  <p>两份配置里出现<strong>同一节点、同一 <code>user</code>、同一代理名</strong>时，frps 只会接受先到的那一个。预检会列出冲突的隧道与对方实例，标为<strong>警告</strong>，由用户决定是否继续（例如两个实例本来就不该同时运行）。系统的处理方式是“提醒”，不是“改名”。</p>
+
+  <h2>导入预检清单</h2>
+  <table>
+    <thead><tr><th>检查项</th><th>级别</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>格式识别</td><td>通过 / 阻断</td><td>识别出 toml / ini / yaml / json；无法识别则阻断</td></tr>
+      <tr><td>语法解析</td><td>阻断</td><td>报告行列号，不回显内容</td></tr>
+      <tr><td>必填字段</td><td>阻断</td><td><code>serverAddr</code>、<code>serverPort</code>、至少一个代理或 visitor、每个代理的 <code>name</code> 与 <code>type</code></td></tr>
+      <tr><td>代理名唯一性（文件内）</td><td>阻断</td><td>同一文件内重名 frpc 自身也会拒绝</td></tr>
+      <tr><td>与现有实例的隧道冲突</td><td>警告</td><td>同节点、同 user、同名，见上文</td></tr>
+      <tr><td>隧道身份核对</td><td>通过</td><td>列出全部全名，声明“将原样保留”</td></tr>
+      <tr><td>程序匹配</td><td>警告 / 阻断</td><td>INI 原件 + 仅新版本程序且选了增强 → 阻断；缺少匹配版本的程序 → 警告并提供下载</td></tr>
+      <tr><td><code>frpc verify</code></td><td>阻断</td><td>用选定的程序验证原件</td></tr>
+      <tr><td>节点连通性</td><td>警告</td><td>TCP 连接 <code>serverAddr:serverPort</code>，显示延迟；不通不阻断（可能暂时离线）</td></tr>
+      <tr><td>本地服务端口</td><td>提示</td><td>代理指向的 <code>localIP:localPort</code> 当前是否可连；不通只是提示（服务可能稍后启动）</td></tr>
+      <tr><td>敏感信息识别</td><td>提示</td><td>识别到 <code>auth.token</code>、plugin 口令、证书私钥路径，界面上一律打码</td></tr>
+      <tr><td>附件完整性</td><td>警告</td><td><code>includes</code>、证书路径在数据目录内能否找到</td></tr>
+    </tbody>
+  </table>
+
+  <h2>运行模式</h2>
+  <table>
+    <thead><tr><th></th><th>原生模式 native</th><th>增强模式 enhanced</th></tr></thead>
+    <tbody>
+      <tr><td>交给 frpc 的文件</td><td>原件本身</td><td>派生配置（原件 + 叠加项）</td></tr>
+      <tr><td>隧道身份</td><td>逐字符不变</td><td>逐字符不变（三道校验）</td></tr>
+      <tr><td>隧道状态来源</td><td>日志事件推断（启动成功 / 启动报错 / 断开）</td><td>管理 API 精确读取（六种运行状态 + 错误信息）</td></tr>
+      <tr><td>热重载</td><td>不可用，需重启</td><td>可用（公共段未变时）</td></tr>
+      <tr><td>运行时配置核对</td><td>无</td><td>有（第三道校验）</td></tr>
+      <tr><td>适用</td><td>对“文件一个字节都不动”有硬性要求；或程序版本过旧不支持 <code>webServer</code></td><td>默认推荐。绝大多数购买的服务与自建节点</td></tr>
+    </tbody>
+  </table>
+  <div class="callout note"><strong>为什么增强模式也是安全的</strong>叠加的键只存在于 frpc 本地，frps 既收不到也不关心。唯一被改动的是“frpc 在本机开一个只监听 127.0.0.1、带随机口令的管理接口”和“日志打到标准输出”。这也是导入向导里把两种模式的差异讲清楚、让用户自己选的原因。</div>
+
+  <h2>实例生命周期与守护</h2>
+
+  <h3>启动流程</h3>
+  <ol>
+    <li><strong>对齐</strong>：engine 发现实例 <code>enabled=true</code> 且未运行 → 进入 <code>STARTING</code>；</li>
+    <li><strong>启动前检查</strong>：程序存在且可执行、<code>frpc -v</code> 正常；配置文件 SHA-256 与库中记录一致；增强模式重新生成派生配置并执行三道校验的前两道；管理端口未被占用。任何一项失败 → <code>ERROR</code>，记录原因，<strong>不自动重试</strong>；</li>
+    <li><strong>拉起</strong>：<code>[frpc路径, "-c", 配置路径]</code>，参数列表固定、不经过 shell；工作目录为实例专属目录（相对路径的证书、includes 才能解析）；环境变量只透传白名单（<code>PATH</code>、<code>LANG</code>、<code>HTTPS_PROXY</code> 等）；</li>
+    <li><strong>采集</strong>：标准输出与标准错误各接一个读取线程，进入日志管线；</li>
+    <li><strong>判定</strong>：启动超时（默认 20 秒）内出现“登录成功”日志（原生）或管理 API <code>/api/status</code> 可用（增强）→ <code>RUNNING</code>；进程提前退出 → <code>CRASHED</code>；超时仍无登录成功 → 保持 <code>RUNNING</code> 但登录状态为“未登录 / 登录失败”，由告警规则接手；</li>
+    <li><strong>登记</strong>：写入 PID、启动时间，发布状态。</li>
+  </ol>
+
+  <h3>停止流程</h3>
+  <p>置 <code>enabled=false</code> → engine 进入 <code>STOPPING</code>，发送 <code>SIGTERM</code>，等待最多 10 秒，仍未退出则 <code>SIGKILL</code>；关闭管理端口、写“已停止”事件 → <code>STOPPED</code>。重启 = 停止 + 启动，重启次数计数加一。</p>
+
+  <h3>崩溃退避重启</h3>
+  <table>
+    <thead><tr><th>项</th><th>规则</th></tr></thead>
+    <tbody>
+      <tr><td>触发</td><td><code>enabled=true</code> 的实例进程意外退出</td></tr>
+      <tr><td>退避</td><td>1s → 2s → 4s → … 指数增长，上限 300s（可在设置里调）</td></tr>
+      <tr><td>归零</td><td>连续稳定运行 10 分钟后，退避与计数归零</td></tr>
+      <tr><td>不重试的情况</td><td>启动前检查失败、不变量校验失败、连续 N 次（默认 5 次）在同一处失败（如 token 不匹配）→ <code>ERROR</code> 并告警，等人工处理</td></tr>
+      <tr><td>用户操作</td><td>手动停止会取消退避；手动启动清零退避</td></tr>
+    </tbody>
+  </table>
+
+  <h3>热重载</h3>
+  <p>仅增强模式。配置新版本只改了代理 / visitor 而公共段未变时：重写派生配置（过校验）→ <code>PUT /api/config</code> → <code>GET /api/reload</code>。frpc 重新加载代理但保持登录会话，已有连接按 frpc 自身语义处理。公共段（节点、认证、user）有任何变化都必须重启。</p>
+
+  <h3>engine 重启后的对齐</h3>
+  <p>engine 启动时先把所有实例的运行时状态置为 <code>UNKNOWN</code>，然后扫描数据目录里的 PID 文件：<strong>进程还活着</strong>则收养（接管日志流与管理 API 轮询）；进程不在了则按期望状态重新拉起。因此升级平台、重启 engine 都不会让隧道中断太久。</p>
+
+  <h2>日志采集与事件提取</h2>
+  <p>frpc 每行输出形如“时间 [级别] [源码位置] [run id] 消息”。采集管线：</p>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">采集</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>frpc 子进程</b><span>stdout / stderr 合并流</span></div>
+        <span class="dg-h"><i>逐行</i></span>
+        <div class="dg-box"><b>读取线程</b><span>带时间戳入队</span></div>
+        <span class="dg-h"><i>逐行</i></span>
+        <div class="dg-box dg-c-amber"><b>脱敏</b><span>token / password / sk 打码</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">落地</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>日志文件</b><span>logs/frpc/&lt;instance_id&gt;.log · 10MB × 5 轮转</span></div>
+        <div class="dg-box dg-c-green"><b>Redis 环形缓冲</b><span>最近 500 行 · 供实时尾随</span></div>
+        <div class="dg-box dg-c-violet"><b>事件提取</b><span>只把有状态意义的行写成 fm_instance_event</span></div>
+      </div></div>
+    </div>
+  </div>
+  <p>脱敏之后的三路写入互不阻塞：日志文件落盘失败只告警、不丢事件；事件提取的规则见下表。</p>
+  <h3>事件类型</h3>
+  <table>
+    <thead><tr><th>事件</th><th>识别依据</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td>登录成功</td><td>日志 <code>login to server success</code></td><td>登录状态置为已登录</td></tr>
+      <tr><td>登录失败</td><td>日志 <code>login to the server failed</code>，或进程带该错误退出</td><td>归类原因，决定是否进入 <code>ERROR</code></td></tr>
+      <tr><td>控制连接断开 / 重连</td><td>连接关闭类日志后再次出现登录</td><td>进入 <code>RECONNECTING</code>，统计重连次数</td></tr>
+      <tr><td>代理启动成功 / 失败</td><td>管理 API 状态变化；原生模式靠启动类日志</td><td>隧道状态</td></tr>
+      <tr><td>健康检查失败</td><td>管理 API <code>check failed</code>；日志告警</td><td>隧道状态 + 告警</td></tr>
+      <tr><td>生命周期</td><td>engine 自身写入：启动、停止、退出码、重启</td><td>实例时间线</td></tr>
+    </tbody>
+  </table>
+  <h3>登录失败归类</h3>
+  <p>错误文本因版本与服务商而异，归类靠<strong>可配置的特征规则表</strong>（设置 → 引擎 → 错误特征库），预检时按所选程序版本做一次自检。内置规则：</p>
+  <table>
+    <thead><tr><th>错误码</th><th>特征（示意）</th><th>含义</th><th>建议处置</th></tr></thead>
+    <tbody>
+      <tr><td><code>NODE_UNREACHABLE</code></td><td><code>connection refused</code>、<code>i/o timeout</code>、<code>no route to host</code></td><td>连不上 frps</td><td>看节点探测结果与延迟</td></tr>
+      <tr><td><code>AUTH_TOKEN_MISMATCH</code></td><td><code>token in login doesn't match</code></td><td>token 与服务端不一致</td><td>确认是否导入了最新配置</td></tr>
+      <tr><td><code>TUNNEL_REJECTED</code></td><td><code>proxy name … is already in use</code>、<code>not found</code>、<code>tunnel … invalid</code></td><td>隧道名未被服务端接受</td><td>核对隧道名是否与服务商面板一致 —— 在本系统里应是原样</td></tr>
+      <tr><td><code>TLS_MISMATCH</code></td><td><code>tls: first record</code>、<code>x509:</code>、<code>connection reset by peer</code></td><td>TLS 设置与服务端不符</td><td>核对 <code>transport.tls.enable</code> 与协议</td></tr>
+      <tr><td><code>VERSION_UNSUPPORTED</code></td><td><code>version</code>、<code>unsupported</code> 组合</td><td>frpc 版本不匹配</td><td>换用服务商要求的版本</td></tr>
+      <tr><td><code>PORT_UNAVAILABLE</code></td><td><code>port already used</code>、<code>port not allowed</code></td><td>远程端口不可用</td><td>自建节点检查端口段，购买的服务看面板</td></tr>
+      <tr><td><code>UNKNOWN</code></td><td>以上都不匹配</td><td>未归类</td><td>保留原文（已脱敏）供排查，可加入特征库</td></tr>
+    </tbody>
+  </table>
+
+  <h2>管理 API 轮询（增强模式）</h2>
+  <p>engine 每 5 秒请求一次 <code>http://127.0.0.1:&lt;admin_port&gt;/api/status</code>（Basic 认证，口令为叠加项里的随机值），把 frpc 的六种运行状态映射为系统的隧道状态：</p>
+  <table>
+    <thead><tr><th>frpc 状态</th><th>系统隧道状态</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><code>running</code></td><td><span class="st st-done">在线</span></td><td>正常转发</td></tr>
+      <tr><td><code>new</code> / <code>wait start</code></td><td><span class="st st-doing">启动中</span></td><td>尚未完成注册</td></tr>
+      <tr><td><code>start error</code></td><td><span class="st st-todo">启动被拒</span></td><td>记录 frpc 返回的错误信息并归类</td></tr>
+      <tr><td><code>check failed</code></td><td><span class="st st-todo">健康检查失败</span></td><td>本地服务不健康，frp 已把它从 frps 摘除</td></tr>
+      <tr><td><code>closed</code></td><td><span class="st st-todo">离线</span></td><td>代理已关闭</td></tr>
+      <tr><td>代理配置了 <code>enabled=false</code></td><td><span class="st st-todo">已停用</span></td><td>不会出现在状态里，按配置判定</td></tr>
+    </tbody>
+  </table>
+  <p>管理 API 连续不可达而进程仍在，说明 frpc 卡在启动阶段，此时登录状态与隧道状态按“未知”展示，不猜测。</p>
+
+  <h2>frpc 程序管理</h2>
+  <h3>来源</h3>
+  <table>
+    <thead><tr><th>来源</th><th>流程</th><th>校验</th></tr></thead>
+    <tbody>
+      <tr><td>GitHub Releases 下载</td><td>填写版本 → 任务进入 <code>io</code> 队列 → 下载 <code>frp_&lt;ver&gt;_&lt;os&gt;_&lt;arch&gt;</code> 压缩包 → 解出 frpc。支持配置镜像加速地址</td><td>发布页的 sha256 校验文件；没有则记录本地哈希并标“未对照”</td></tr>
+      <tr><td>手动上传</td><td>上传压缩包或单个可执行文件</td><td>记录 SHA-256；<code>frpc -v</code> 必须能正常输出版本</td></tr>
+      <tr><td>服务商定制版</td><td>同“手动上传”，额外标注所属服务商与要求的版本</td><td>同上；版本字符串可能不是标准格式，按原文记录</td></tr>
+    </tbody>
+  </table>
+  <h3>版本匹配</h3>
+  <p>配置格式族与程序版本需要匹配：TOML / YAML / JSON（camelCase 键）对应新版 frpc；INI 对应旧版或仍兼容 INI 的版本。预检时用“选定的程序 + 这份配置”跑一次 <code>frpc verify</code> 作为最终裁决，而不是单看版本号。每个实例固定使用一个程序（<code>binary_id</code>），默认取程序库里标记为默认的那个；删除正在被实例使用的程序会被拒绝。</p>
+
+  <h2>引擎的安全边界</h2>
+  <ul>
+    <li>进程拉起只用参数列表、不经 shell；可执行文件必须位于 <code>var/bin/</code> 内；</li>
+    <li>管理 API 只绑定 <code>127.0.0.1</code>，口令随机，不对外暴露；</li>
+    <li>日志落盘前对 token、口令类字段打码；事件表只存脱敏后的文本；</li>
+    <li>原件、派生配置、私钥文件权限 0600，目录 0700；</li>
+    <li>engine 不监听任何端口，只通过 Redis 与数据库和其余部分通信。</li>
+  </ul>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

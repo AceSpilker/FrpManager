@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>开发环境（NAS） · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>开发环境（NAS）</h1>
+  <p class="lead">在开发机上跑通 FrpManager 全栈：后端、前端、engine、文档与原型；数据库与 Redis 连 NAS 共享实例，基座 Prism 本机联调。首次搭建先做「资源认领」。</p>
+
+  <h2>环境总览</h2>
+  <p>一台开发机 + 一台 NAS（192.168.5.88）。业务数据落在 NAS 共享实例的独立库 / DB 里，frpc 直接跑在开发机，基座可以本机起也可以用 NAS 上已部署的。</p>
+
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">开发机 · macOS</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>后端 runserver</b><span>REST / WS · 127.0.0.1:8012</span></div>
+        <div class="dg-box dg-c-blue"><b>前端 Vite</b><span>127.0.0.1:3008 · 代理 /api/</span></div>
+        <div class="dg-box dg-c-amber"><b>frp-engine</b><span>run_engine · frpc 子进程</span></div>
+        <div class="dg-box dg-c-green"><b>文档与原型</b><span>http.server 8933</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">NAS 共享实例 · 192.168.5.88</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-violet"><b>MySQL</b><span>:3306 · 库 frpmanager_dev · 账号 frpmanager</span></div>
+        <div class="dg-box dg-c-violet"><b>Redis</b><span>:6379 · DB 10 · 前缀 frpmgr: · Celery Broker</span></div>
+        <div class="dg-box"><b>MinIO</b><span>:9000 / :9001 · 本项目不需要</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">联调与被管对象</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>Prism 基座</b><span>本机 8000 / 3006（或 NAS 部署）</span></div>
+        <span class="dg-h"><i>Open API · 登录互通</i></span>
+        <div class="dg-box"><b>frps 节点</b><span>自建或购买的服务</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h3>目录结构</h3>
+  <pre><code>FrpManager/
+├── docs/            # 设计文档中心（本站，零构建静态页）
+├── prototype/       # 高保真原型（hash 路由，无构建步骤）
+├── code/
+│   ├── backend/     # Django 5 + DRF + Celery（开发端口 8012）
+│   └── frontend/    # Vue 3 + Vite + Element Plus（开发端口 3008）
+└── deploy/          # Dockerfile · Compose · Nginx · 备份脚本（见部署方案）</code></pre>
+
+  <h3>端口规划</h3>
+  <table>
+    <thead><tr><th>用途</th><th>地址</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>后端 API / WS</td><td><code>127.0.0.1:8012</code></td><td>避开基座 8000 与 CSCM 8010</td></tr>
+      <tr><td>前端 dev server</td><td><code>127.0.0.1:3008</code></td><td>Vite 代理 <code>/api/</code> → 8012</td></tr>
+      <tr><td>文档中心 / 原型</td><td><code>127.0.0.1:8933</code></td><td>从仓库根目录起 <code>http.server</code></td></tr>
+      <tr><td>基座后端 / 前端</td><td><code>127.0.0.1:8000</code> / <code>:3006</code></td><td>BasicFramework，联调登录互通用</td></tr>
+      <tr><td>frpc 管理 API</td><td><code>127.0.0.1:7401–7499</code></td><td>增强模式每实例自动分配一个，仅本机</td></tr>
+    </tbody>
+  </table>
+
+  <h2>资源认领</h2>
+  <p>同一台 NAS 上已有 ToolBox、OurSpace、BasicFramework、RiceNutri、UAMP、CSCM 等项目。按《项目资源隔离规划》的约定，每个项目认领独立的 MySQL 库 + 应用账号 + Redis DB，并在该页登记。FrpManager 的建议取值（当前<span class="st st-todo">待认领</span>）：</p>
+  <table>
+    <thead><tr><th>资源</th><th>取值</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>MySQL 库</td><td><code>frpmanager_dev</code>（另授权测试库 <code>test_frpmanager_dev</code>）</td><td><span class="st st-todo">待认领</span></td></tr>
+      <tr><td>MySQL 账号</td><td><code>frpmanager</code>（仅本库与测试库全权）</td><td><span class="st st-todo">待认领</span></td></tr>
+      <tr><td>Redis DB</td><td>DB 10（0–9 已占用，10 为下一个空闲）</td><td><span class="st st-todo">待认领</span></td></tr>
+      <tr><td>Redis 键前缀</td><td><code>frpmgr:</code>（缓存、Celery Broker、engine 通道共用 DB 10）</td><td><span class="st st-todo">待认领</span></td></tr>
+      <tr><td>MinIO</td><td>不需要（配置原件与 frpc 程序都保存在数据目录 <code>var/</code>）</td><td><span class="st st-done">免建</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>认领步骤</h3>
+  <ol>
+    <li><strong>MySQL 建库建号</strong>：root 登录 NAS 实例（192.168.5.88:3306）执行；密码自行生成强口令，只存本机 <code>.env</code>：</li>
+  </ol>
+  <pre><code>-- root 登录后执行
+CREATE DATABASE frpmanager_dev DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'frpmanager'@'%' IDENTIFIED BY '&lt;你的密码&gt;';
+GRANT ALL ON frpmanager_dev.* TO 'frpmanager'@'%';
+GRANT ALL ON test_frpmanager_dev.* TO 'frpmanager'@'%';   -- pytest 测试库由 Django 自动建删
+FLUSH PRIVILEGES;</code></pre>
+  <ol start="2">
+    <li><strong>Redis 认领 DB 10</strong>：确认 0–9 已被占用、DB 10 空闲后认领，并在 NAS 文档中心《Redis 服务》的 DB 分配表更新一行；</li>
+    <li><strong>登记总表</strong>：在《项目资源隔离规划》分配总表登记：FrpManager · 库 <code>frpmanager_dev</code> / 账号 <code>frpmanager</code> · Redis DB 10（键前缀 <code>frpmgr:</code>）· MinIO 不使用。</li>
+  </ol>
+  <div class="callout warn"><strong>凭据不入库</strong>数据库与 Redis 的密码只保存在本机 <code>.env</code> 与 NAS 文档中心，不写入本仓库、不写入任何文档、不出现在命令行历史与截图里。文档与代码里一律写「凭据见 NAS 文档中心」。</div>
+
+  <h2>后端初始化</h2>
+  <pre><code>cd code/backend
+python3 -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -r requirements/dev.txt
+pip install -e /Users/mrlin/ZCodeProject/BasicFramework/sdk/python   # prism-open（本地包，不发布）
+cp .env.example .env                # 填入 NAS 凭据与基座密钥（模板见下）
+python manage.py generate_master_key    # 凭证加密主密钥（0600，须离线备份）
+python manage.py migrate                # 建表到 NAS 的 frpmanager_dev
+python manage.py createsuperuser        # 本地超管：应急入口（基座不可达时也能登录）
+python manage.py init_data              # 种子：角色 R_ADMIN/R_OPS/R_VIEWER、权限串、默认设置
+python manage.py prism_check            # 基座连通自检（需先完成「联调基座」一节的登记）
+python manage.py runserver 127.0.0.1:8012</code></pre>
+  <h3>常驻进程（各自一个终端）</h3>
+  <pre><code>celery -A config worker -Q default,heavy,io -l info   # 探测 · 聚合 · 清理 · 基座同步
+celery -A config beat -l info                         # 周期调度（单实例）
+python manage.py run_engine                           # frpc 进程唯一所有者</code></pre>
+  <div class="callout note"><strong>可以晚点再起</strong>开发初期 worker / beat / engine 可以不起：不启 engine 时实例无法运行，页面会提示 engine 离线，其余功能不受影响。</div>
+
+  <h3>.env.example（code/backend/.env，凭据留空）</h3>
+  <pre><code># ==== Django ====
+DJANGO_SETTINGS_MODULE=config.settings.dev
+SECRET_KEY=                     # 每个项目独立生成，禁止沿用示例值
+DEBUG=True
+ALLOWED_HOSTS=127.0.0.1,localhost
+
+# ==== MySQL（dev = NAS 共享实例 192.168.5.88:3306，待认领）====
+MYSQL_HOST=192.168.5.88
+MYSQL_PORT=3306
+MYSQL_DATABASE=frpmanager_dev
+MYSQL_USER=frpmanager
+MYSQL_PASSWORD=                 # &lt;你的密码&gt;（认领时自行生成）
+
+# ==== Redis（dev = NAS 共享实例，认领 DB 10；缓存 + Celery Broker 共用）====
+REDIS_URL=redis://:&lt;你的Redis密码&gt;@192.168.5.88:6379/10
+
+# ==== 数据目录与凭证加密 ====
+FRPM_DATA_DIR=./var
+FRPM_MASTER_KEY_FILE=./var/keys/master.key   # generate_master_key 生成；0600；离线备份
+
+# ==== 对外地址（拼接 SSO 回调用）====
+FRPM_PUBLIC_URL=http://127.0.0.1:3008
+
+# ==== Prism 基座接入 ====
+PRISM_OPEN_BASE_URL=http://127.0.0.1:8000    # 基座后端地址
+PRISM_OPEN_APP_KEY=frpmanager
+PRISM_OPEN_APP_SECRET=                       # 基座登记时一次性下发（bsk_ 开头）
+PRISM_OPEN_LOG_MODE=failed_only              # 开发机只回传失败日志，防脏数据
+PRISM_OPEN_CURSOR_KEY=frpmgr:prism:cursor    # 变更流水游标
+PRISM_SSO_ENABLED=true                       # false 时回退本地登录页</code></pre>
+  <div class="callout tip"><strong>.env 不入库</strong><code>.env</code> 已加入 <code>.gitignore</code>；生产凭据由<a href="deployment.html">部署方案</a>另行生成，与开发凭据严格隔离。</div>
+
+  <h2>前端初始化</h2>
+  <pre><code>cd code/frontend
+npm install
+npm install /Users/mrlin/ZCodeProject/BasicFramework/sdk/js   # prism-sso（本地包）
+npm run dev                          # http://127.0.0.1:3008</code></pre>
+  <pre><code># code/frontend/.env.development
+VITE_BASE_URL=/                      # 生产经统一入口改为 /frpmgr/
+VITE_API_URL=/                       # 走 Vite 代理，不直连后端
+VITE_PRISM_BASE=http://127.0.0.1:8000   # 基座前端地址（授权页 = 该地址 + /#/sso/authorize）</code></pre>
+  <pre><code>// vite.config.ts —— 代理与端口
+server: {
+  port: 3008,
+  proxy: { '/api/': { target: 'http://127.0.0.1:8012', changeOrigin: true } },
+}</code></pre>
+  <div class="callout note"><strong>基座地址留空时</strong><code>VITE_PRISM_BASE</code> 为空则登录页回退纯本地登录，不阻塞前端独立开发。</div>
+
+  <h2>准备 frpc 程序</h2>
+  <p>实例启动前，程序库里至少要有一个 frpc（<a href="frp-engine.html">frp 引擎设计</a> · frpc 程序管理）：</p>
+  <table>
+    <thead><tr><th>方式</th><th>操作</th></tr></thead>
+    <tbody>
+      <tr><td>页面下载</td><td>「frpc 程序」页 → GitHub 下载 → 填版本号；任务进入 <code>io</code> 队列，支持配置镜像加速地址，进度经 WebSocket 推送</td></tr>
+      <tr><td>手工放置</td><td>自行下载后放到 <code>var/bin/&lt;binary_id&gt;/frpc</code>，再在页面录入并触发校验（SHA-256 + <code>frpc -v</code>）</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>macOS 首次运行被拦</strong>：解除 quarantine——<code>xattr -d com.apple.quarantine var/bin/&lt;binary_id&gt;/frpc</code>；</li>
+    <li><strong>执行位</strong>：手工放置的文件需 <code>chmod +x</code>，<code>frpc -v</code> 能输出版本才算入库成功；</li>
+    <li><strong>版本要求</strong>：TOML / YAML / JSON（camelCase 键）配新版 frpc，旧 INI 配兼容版本；预检以所选程序实际执行 <code>frpc verify</code> 为准，不单看版本号。</li>
+  </ul>
+
+  <h2>文档与原型预览</h2>
+  <pre><code>cd /Users/mrlin/ZCodeProject/FrpManager
+python3 -m http.server 8933 --bind 127.0.0.1</code></pre>
+  <table>
+    <thead><tr><th>入口</th><th>地址</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>设计文档中心</td><td><code>http://127.0.0.1:8933/docs/</code></td><td>零构建静态页，按左侧顺序阅读</td></tr>
+      <tr><td>高保真原型</td><td><code>http://127.0.0.1:8933/prototype/</code></td><td>演示账号任意输入即可进入；数据为虚构</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip"><strong>原型即验收基准</strong>页面结构、交互与文案以原型为准，实现时逐页对照（见<a href="modules.html">功能模块与页面设计</a> · 原型导览）。</div>
+
+  <h2>联调基座</h2>
+  <p>登录互通需要一台可达的 Prism 基座（BasicFramework）。开发时在本机起基座：后端 <code>127.0.0.1:8000</code>、前端 <code>127.0.0.1:3006</code>（也可用 NAS 上已部署的，改 <code>PRISM_OPEN_BASE_URL</code> 与 <code>VITE_PRISM_BASE</code> 即可）。</p>
+  <h3>基座侧登记</h3>
+  <table>
+    <thead><tr><th>登记项</th><th>取值</th></tr></thead>
+    <tbody>
+      <tr><td>系统标识 <code>app_key</code></td><td><code>frpmanager</code>（创建后不可改）</td></tr>
+      <tr><td>回调地址</td><td><code>http://127.0.0.1:3008/#/sso-callback</code>（与前端实际回调逐字符一致）</td></tr>
+      <tr><td>访问方式</td><td>指定人员（在「访问授权」给开发者账号开通）</td></tr>
+      <tr><td>scopes / Webhook / 回传策略</td><td>见<a href="prism-integration.html">基座接入</a> · 基座侧登记</td></tr>
+    </tbody>
+  </table>
+  <p>把登记时下发的 <code>app_secret</code> 填入 <code>code/backend/.env</code>，然后依次执行 <code>prism_check</code> → <code>prism_full_sync</code> → <code>prism_test_log</code>，再从 FrpManager 登录页走一遍登录互通。完整的接入验收清单见<a href="prism-integration.html">基座接入</a> · 接入验收清单。</p>
+
+  <h2>常用命令与排障</h2>
+  <h3>常用命令</h3>
+  <table>
+    <thead><tr><th>命令</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>pytest</code></td><td>后端测试（测试库 <code>test_frpmanager_dev</code> 自动建删）</td></tr>
+      <tr><td><code>ruff check .</code> / <code>ruff format .</code></td><td>后端 lint 与格式化</td></tr>
+      <tr><td><code>npx vue-tsc --noEmit</code></td><td>前端类型检查</td></tr>
+      <tr><td><code>python manage.py run_engine</code></td><td>引擎守护进程（开发必起，实例才有进程）</td></tr>
+      <tr><td><code>python manage.py prism_check</code></td><td>基座连通与配置自检</td></tr>
+      <tr><td><code>python manage.py prism_full_sync</code></td><td>全量同步基座人员并校准游标</td></tr>
+      <tr><td><code>python manage.py prism_bind_users --dry-run</code></td><td>本地账号与基座人员绑定清单预览</td></tr>
+      <tr><td><code>python manage.py prism_test_log</code></td><td>回传一条测试日志，到基座「业务日志」确认</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn"><strong>prism_bind_roles 有已知缺陷</strong>源码 <code>--map</code> 参数实际未注册（重复定义被覆盖），首版用成员页分配角色；细节见<a href="prism-integration.html">基座接入</a> · 文档与代码的已知差异。</div>
+  <h3>排障速查</h3>
+  <table>
+    <thead><tr><th>现象</th><th>原因</th><th>处置</th></tr></thead>
+    <tbody>
+      <tr><td>MySQL / Redis 连接被拒（<code>NOAUTH Authentication required</code>、<code>Access denied</code>）</td><td>URL 缺密码段、密码不对，或资源尚未认领</td><td>按「资源认领」先建库建号；凭据见 NAS 文档中心</td></tr>
+      <tr><td>frpc 启动 <code>Permission denied</code></td><td>macOS quarantine 未解除，或没有执行位</td><td><code>xattr -d com.apple.quarantine …</code>、<code>chmod +x …</code></td></tr>
+      <tr><td>实例启动报管理端口占用</td><td>7401–7499 中有端口被其它进程占用</td><td><code>lsof -iTCP:74xx</code> 清理占用进程，或调整端口池设置</td></tr>
+      <tr><td>页面提示 engine 离线</td><td><code>run_engine</code> 未启动或心跳超时</td><td>单独终端起 <code>run_engine</code>；<code>/readyz</code> 会显示 engine 心跳状态</td></tr>
+      <tr><td>登录互通报 <code>OPEN.SSO_CALLBACK_UNREGISTERED</code></td><td>基座登记的回调地址与实际不一致（端口、路径、<code>#</code> 前缀）</td><td>逐字符核对 <code>http://127.0.0.1:3008/#/sso-callback</code></td></tr>
+      <tr><td>GitHub 下载 frpc 超时</td><td>网络不可达</td><td>程序库配置镜像加速地址，或手工上传压缩包</td></tr>
+      <tr><td>前端请求 /api 404 或超时</td><td>后端未起，或端口不是 8012</td><td>确认 <code>runserver 127.0.0.1:8012</code> 与 Vite 代理目标一致</td></tr>
+    </tbody>
+  </table>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

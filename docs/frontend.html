@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>前端设计 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>前端设计</h1>
+  <p class="lead">Vue 3 前端的工程结构、启动与路由、请求层、实时通道、布局与设计语言，以及每个页面由哪些组件拼成。原型 <code>prototype/</code> 是它的视觉规格，每个页面的完整交互规格见<a href="modules.html">功能模块与页面设计</a>。</p>
+
+  <h2>工程结构</h2>
+  <p>技术栈与基座、CSCM 保持一致（见概览决策 D9）：</p>
+  <table>
+    <thead><tr><th>项</th><th>选型</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>框架</td><td>Vue 3.5 + TypeScript</td><td><code>&lt;script setup&gt;</code> 单文件组件</td></tr>
+      <tr><td>构建</td><td>Vite 6</td><td>开发端口 3008，见<a href="architecture.html">总体架构</a></td></tr>
+      <tr><td>组件库</td><td>Element Plus 2.9</td><td>主题按品牌 token 覆盖</td></tr>
+      <tr><td>状态</td><td>Pinia</td><td>user / app / realtime / alert 四个 store</td></tr>
+      <tr><td>路由</td><td>Vue Router 4（hash history）</td><td>适配二级路径部署与回调地址</td></tr>
+      <tr><td>图表</td><td>ECharts 6</td><td>统一经 <code>useEcharts</code> 接入</td></tr>
+      <tr><td>样式</td><td>Tailwind CSS 4（仅布局工具类）+ 自有 token</td><td>颜色与视觉一律走 token，不引入 Tailwind 配色</td></tr>
+      <tr><td>请求</td><td>axios</td><td>统一请求层 <code>utils/http/</code></td></tr>
+      <tr><td>登录互通</td><td>本地包 <code>prism-sso</code>（BasicFramework/sdk/js）</td><td>不发布到 npm，见<a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td>代码位置</td><td><code>code/frontend/</code></td><td>与 <code>code/backend/</code> 平级</td></tr>
+    </tbody>
+  </table>
+  <pre><code>code/frontend/src/
+├── api/                    # 接口封装，一资源一文件（均返回解包后的 data）
+│   ├── auth.ts             # 登录 / 刷新 / ws-ticket / 菜单
+│   ├── instance.ts   config.ts     tunnel.ts   node.ts
+│   ├── alert.ts      log.ts        binary.ts   member.ts
+│   └── audit.ts      setting.ts    prism.ts    # 基座接入状态与测试
+├── components/             # 通用组件（下文「关键组件」逐一说明）
+│   ├── StatePill   TypeBadge   StatCard   EmptyState   ConfirmDialog
+│   ├── LatencyChart   TrafficChart   AvailabilityHeatmap   StatusTimeline
+│   └── LogConsole   ConfigViewer   ConfigDiff   TunnelDrawer   NodeCard   RuleCard
+├── composables/
+│   ├── prismSso.ts         # 登录互通：发起跳转、回调地址拼装
+│   ├── useRealtime.ts      # WebSocket 连接、订阅、重连
+│   ├── useEcharts.ts       # 图表生命周期与自动 resize
+│   └── useListQuery.ts     # 列表页筛选 ↔ URL query 同步 + 分页
+├── directives/perm.ts      # v-perm：无权限的按钮不渲染
+├── router/                 # index.ts（实例与注册）routes.ts（静态路由表）guards.ts（守卫）
+├── stores/                 # user.ts  app.ts  realtime.ts  alert.ts
+├── styles/                 # tokens.css  element.scss  tailwind.css  global.css
+├── utils/http/             # index.ts（请求层）  errorText.ts（msgCode → 中文文案）
+└── views/
+    ├── login/   sso-callback/   error/403   error/404
+    ├── dashboard/
+    ├── instances/index   instances/detail      # 6 页签
+    ├── tunnels/           import/               # 隧道抽屉 / 4 步向导
+    ├── configs/index      configs/detail
+    ├── nodes/index        nodes/detail
+    ├── monitoring/        alerts/    logs/
+    └── binaries/          members/   audit/    settings/</code></pre>
+
+  <h2>启动与登录引导</h2>
+  <p>入口 <code>main.ts</code> 创建 Pinia、挂载 App 并装配路由；登录引导在路由守卫里触发，与<a href="prism-integration.html">基座接入</a>的时序一致：</p>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">① 启动</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>main.ts</b><span>创建 Pinia · 挂载 App</span></div>
+        <span class="dg-h"><i>首跳</i></span>
+        <div class="dg-box dg-c-violet"><b>路由守卫 guards.ts</b><span>无令牌 → 记住目标地址</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">② 登录引导</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-violet"><b>登录互通已开通</b><span>startSsoLogin → 基座授权页</span></div>
+        <span class="dg-h"><i>或</i></span>
+        <div class="dg-box"><b>本地登录页 /login</b><span>基座未配置 / 已关闭 / 用户主动选择</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">③ 回调换会话</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>consumeSsoCallback</b><span>校验 state · 清地址栏</span></div>
+        <span class="dg-h"><i>ticket</i></span>
+        <div class="dg-box dg-c-violet"><b>POST /sso/login/</b><span>票据换本地 JWT</span></div>
+        <span class="dg-h"><i>依次</i></span>
+        <div class="dg-box dg-c-green"><b>setTokens → fetchMe</b><span>→ 注册菜单路由 → 回跳原目标页</span></div>
+      </div></div>
+    </div>
+  </div>
+  <ul>
+    <li><code>VITE_PRISM_BASE</code> 未配置时<strong>不要调用</strong> startSsoLogin，登录页直接呈现本地表单（不能兜底成固定地址，否则部署后会被重定向到访问不到的地方）；</li>
+    <li>本地登录走 <code>GET /auth/captcha/</code> + <code>POST /auth/login/</code>，成功后同样 setTokens → fetchMe → 注册菜单路由；</li>
+    <li>令牌存 localStorage，刷新页面不丢登录态；XSS 防护见<a href="security.html">安全设计</a>「Web 层与传输」。</li>
+  </ul>
+
+  <h2>路由与菜单</h2>
+  <ul>
+    <li><strong>hash 路由</strong>（<code>createWebHashHistory</code>）：回调地址与二级路径部署都依赖它；</li>
+    <li><strong>静态路由表</strong> <code>routes.ts</code>：每条路由带 <code>meta { title, group, icon, perm }</code>，title 用于页头与面包屑，group 对应侧栏分组，perm 是进入页面的最低权限；</li>
+    <li><strong>菜单裁剪</strong>：登录成功后请求 <code>GET /auth/menus/</code>（后端按权限串裁剪的菜单树），前端据此注册业务路由并渲染侧栏——前端持静态表，后端决定哪些可见；</li>
+    <li><strong>守卫逻辑</strong>：① 公开路由（login / sso-callback / 403 / 404）直接放行；② 无令牌 → 记录 <code>redirect</code> → 开通登录互通则 startSsoLogin，否则去 /login；③ 有令牌但无用户信息 → fetchMe；④ <code>meta.perm</code> 不在权限串 → 403；⑤ 匹配不到 → 404；</li>
+    <li><strong>详情页参数</strong>：<code>/instances/:id</code> 等在守卫里校验数字 id，非法直接 404；隧道详情不占路由，用右侧抽屉。</li>
+  </ul>
+  <table>
+    <thead><tr><th>分组</th><th>页面</th><th>路由</th><th>meta.perm（最低权限）</th></tr></thead>
+    <tbody>
+      <tr><td>登录相关（无外壳）</td><td>登录页</td><td><code>/login</code></td><td>公开</td></tr>
+      <tr><td>登录相关</td><td>登录互通回调页</td><td><code>/sso-callback</code></td><td>公开</td></tr>
+      <tr><td>登录相关</td><td>403 / 404</td><td><code>/403</code> · 匹配不到的路径落到 404</td><td>公开</td></tr>
+      <tr><td>总览</td><td>仪表盘</td><td><code>/dashboard</code></td><td><code>frp:monitor:view</code></td></tr>
+      <tr><td>穿透管理</td><td>实例</td><td><code>/instances</code></td><td><code>frp:instance:list</code></td></tr>
+      <tr><td>穿透管理</td><td>实例详情（6 页签）</td><td><code>/instances/:id</code></td><td><code>frp:instance:view</code></td></tr>
+      <tr><td>穿透管理</td><td>隧道</td><td><code>/tunnels</code></td><td><code>frp:tunnel:list</code></td></tr>
+      <tr><td>穿透管理</td><td>导入配置（4 步向导）</td><td><code>/import</code></td><td><code>frp:config:import</code></td></tr>
+      <tr><td>穿透管理</td><td>配置文件</td><td><code>/configs</code></td><td><code>frp:config:list</code></td></tr>
+      <tr><td>穿透管理</td><td>配置详情</td><td><code>/configs/:id</code></td><td><code>frp:config:view</code></td></tr>
+      <tr><td>穿透管理</td><td>节点</td><td><code>/nodes</code></td><td><code>frp:node:list</code></td></tr>
+      <tr><td>穿透管理</td><td>节点详情</td><td><code>/nodes/:id</code></td><td><code>frp:node:view</code></td></tr>
+      <tr><td>监控告警</td><td>监控中心（4 页签）</td><td><code>/monitoring</code></td><td><code>frp:monitor:view</code></td></tr>
+      <tr><td>监控告警</td><td>告警（事件 / 规则 / 渠道 / 静默）</td><td><code>/alerts</code></td><td><code>frp:alert:list</code></td></tr>
+      <tr><td>监控告警</td><td>日志中心（frpc / 系统）</td><td><code>/logs</code></td><td><code>frp:log:view</code></td></tr>
+      <tr><td>系统</td><td>frpc 程序</td><td><code>/binaries</code></td><td><code>frp:binary:manage</code></td></tr>
+      <tr><td>系统</td><td>成员与角色</td><td><code>/members</code></td><td><code>frp:member:list</code></td></tr>
+      <tr><td>系统</td><td>审计日志（操作 / 登录）</td><td><code>/audit</code></td><td><code>frp:audit:list</code></td></tr>
+      <tr><td>系统</td><td>系统设置（8 分组）</td><td><code>/settings</code></td><td><code>frp:setting:view</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2>请求层</h2>
+  <p>全部接口经统一请求层 <code>utils/http/index.ts</code>，约定与<a href="api.html">API 接口</a>一致：</p>
+  <ul>
+    <li>axios 实例 <code>baseURL</code> 取 <code>VITE_API_URL</code>（即部署前缀对应的 <code>/api</code> 前缀；开发环境经 Vite 代理到 <code>127.0.0.1:8012</code>）；</li>
+    <li>请求头 <code>Authorization: Bearer &lt;accessToken&gt;</code>；超时 15 秒；</li>
+    <li>响应解包 <code>{code, msgCode, data}</code>：<code>code === 0</code> 直接 resolve <code>data</code>，调用方拿到的永远是业务数据；</li>
+    <li>错误文案按 <code>msgCode</code> 取，优先级 <code>data.detail</code>（后端给的具体原因）&gt; 文案表（<code>errorText.ts</code>）&gt; <code>msg</code>；非 <code>silent</code> 请求失败弹全局提示，页面内需要常驻原因时用 <code>errorText()</code> 自行呈现；</li>
+    <li>401 <strong>单飞刷新</strong>：并发 401 共享同一个 <code>refreshPromise</code>，拿到新令牌后重放原请求<strong>一次</strong>；刷新失败清理令牌回登录页。登录 / 刷新 / 验证码 / 票据换会话这几个端点不参与刷新重放（重放没有意义且会形成循环）；</li>
+    <li><code>silent</code> 选项：轮询与后台请求失败不弹全局提示；</li>
+    <li>下载（导出日志、配置导出）单独走 blob 请求并带鉴权头，不经过解包拦截器。</li>
+  </ul>
+  <pre><code>// src/utils/http/index.ts（节选）
+const http = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api', timeout: 15000 })
+declare module 'axios' {
+  export interface AxiosRequestConfig { silent?: boolean }      // 静默：失败不弹全局提示
+}
+let refreshPromise: Promise&lt;string | null&gt; | null = null        // 401 单飞刷新
+
+http.interceptors.request.use((cfg) =&gt; {
+  const t = localStorage.getItem('frpmgr.token')
+  if (t) cfg.headers.Authorization = `Bearer ${t}`
+  return cfg
+})
+
+http.interceptors.response.use(async (res) =&gt; {
+  const body = res.data
+  if (body?.code === undefined) return body                     // 下载等非统一结构，原样返回
+  if (body.code === 0) return body.data                         // 成功：解包 data
+  if (body.code === 401) {                                      // 单飞刷新 → 重放一次
+    refreshPromise ??= http.post('/auth/refresh/', { refreshToken: getRefresh() }, { silent: true })
+      .then((r: any) =&gt; (r?.token ? (saveTokens(r.token, r.refreshToken), r.token) : null))
+      .catch(() =&gt; null).finally(() =&gt; { refreshPromise = null })
+    const t = await refreshPromise
+    if (t) { res.config.headers.Authorization = `Bearer ${t}`; return http.request(res.config) }
+    clearTokens(); router.push('/login')                        // 刷新失败 → 登出
+  }
+  const msg = errorText(body)                                   // data.detail &gt; msgCode 文案 &gt; msg
+  if (!res.config.silent) ElMessage.error(msg)
+  return Promise.reject(Object.assign(new Error(msg), { body }))
+}, async (err) =&gt; { /* HTTP 层 401 同上；其余经 errorText() 转中文后 reject */ })</code></pre>
+
+  <h2>实时通道</h2>
+  <p><code>useRealtime.ts</code> 封装全部 WebSocket 逻辑，页面只订阅事件：</p>
+  <ul>
+    <li>进入需要实时的页面 → <code>POST /auth/ws-ticket/</code> 换一次性票据（30 秒有效）→ 连接 <code>/api/ws/notify/?ticket=…</code>（开发 ws、生产 wss）；</li>
+    <li>断线重连：<strong>指数退避 1s → 30s</strong>（×2 增长，封顶 30 秒）；重连成功后重新订阅之前的日志订阅；</li>
+    <li>断线期间页面顶部出现细条提示“实时连接已断开，正在重连”，数据<strong>退化为 10 秒轮询</strong>（实例状态接口），恢复后回到推送；</li>
+    <li>日志订阅：进入实例详情“日志”页签发 <code>sub {instance_id}</code>，离开即 <code>unsub</code>，防止多页订阅堆积；</li>
+    <li>收到 <code>kick</code>：清理令牌与 store，跳登录页并提示“登录会话已被基座结束”。</li>
+  </ul>
+  <table>
+    <thead><tr><th>type</th><th>方向</th><th>payload</th><th>前端处理</th></tr></thead>
+    <tbody>
+      <tr><td><code>instance.state</code></td><td>服务 → 客户端</td><td><code>{id, state, login_state, pid, ts}</code></td><td>更新列表行与详情页状态胶囊（realtime store）</td></tr>
+      <tr><td><code>tunnel.status</code></td><td>服务 → 客户端</td><td><code>{instance_id, items:[{id, status, err}]}</code></td><td>更新隧道表格、抽屉与拓扑着色</td></tr>
+      <tr><td><code>log.line</code></td><td>服务 → 客户端</td><td><code>{instance_id, line}</code></td><td>LogConsole 追加（仅已订阅实例）</td></tr>
+      <tr><td><code>alert.fired / alert.resolved</code></td><td>服务 → 客户端</td><td>告警摘要</td><td>铃铛红点 + 告警页行刷新（alert store）</td></tr>
+      <tr><td><code>binary.progress</code></td><td>服务 → 客户端</td><td>下载进度</td><td>程序页进度条</td></tr>
+      <tr><td><code>sub / unsub</code></td><td>客户端 → 服务</td><td><code>{instance_id}</code></td><td>日志页签进入 / 离开时发送</td></tr>
+      <tr><td><code>ping / pong</code></td><td>双向</td><td>—</td><td>心跳 30 秒</td></tr>
+      <tr><td><code>kick</code></td><td>服务 → 客户端</td><td>—</td><td>清理回登录页</td></tr>
+    </tbody>
+  </table>
+
+  <h2>布局与设计语言</h2>
+  <h3>布局约束</h3>
+  <ul>
+    <li>全站 <strong>CSS Grid</strong>；每个菜单页铺满右侧内容区的宽与高，<strong>内容区不出现整体垂直滚动</strong>，只在表格、列表、日志台、卡片体内部滚动；</li>
+    <li>三档宽度 1440 / 1366 / 1280 回归；侧栏 <strong>246px</strong>，可折叠到 <strong>72px</strong>（只留图标）；顶栏 <strong>60px</strong>；</li>
+    <li>页面骨架：页头（标题 + 一句话说明 + 主操作）/ 主体网格；详情页页头上方多一行“返回”；登录与回调页不套后台外壳。</li>
+  </ul>
+  <h3>主题 token（styles/tokens.css）</h3>
+  <table>
+    <thead><tr><th>类别</th><th>token</th><th>值</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="4">品牌</td><td><code>--p</code></td><td><code>#0284c7</code></td><td>主色：主按钮、链接、选中态</td></tr>
+      <tr><td><code>--p2</code></td><td><code>#22d3ee</code></td><td>渐变副色；品牌面板 / Hero 用 <code>135deg</code> 线性渐变</td></tr>
+      <tr><td><code>--p-weak</code></td><td><code>#e3f4fd</code></td><td>浅底高亮、选中背景</td></tr>
+      <tr><td><code>--p-strong</code></td><td><code>#0369a3</code></td><td>hover / 深色文字</td></tr>
+      <tr><td rowspan="3">表面</td><td><code>--bg</code></td><td><code>#f4f7fa</code></td><td>页面底色</td></tr>
+      <tr><td><code>--surface</code></td><td><code>#ffffff</code></td><td>卡片</td></tr>
+      <tr><td><code>--border</code></td><td><code>#e6ebf0</code></td><td>描边与分隔线</td></tr>
+      <tr><td rowspan="3">文字</td><td><code>--t1</code></td><td><code>#16233a</code></td><td>标题</td></tr>
+      <tr><td><code>--t2</code></td><td><code>#5a6b85</code></td><td>正文</td></tr>
+      <tr><td><code>--t3</code></td><td><code>#93a0b4</code></td><td>辅助说明、占位</td></tr>
+    </tbody>
+  </table>
+  <p>状态语义色（与<a href="modules.html">模块设计</a>的胶囊规范一致）：</p>
+  <table>
+    <thead><tr><th>语义</th><th>色值</th><th>用于</th></tr></thead>
+    <tbody>
+      <tr><td>运行 / 在线</td><td><code>#12b76a</code>（green）</td><td>RUNNING、LOGGED_IN、ONLINE、节点可达</td></tr>
+      <tr><td>异常 / 离线</td><td><code>#ef4444</code>（red）</td><td>CRASHED、ERROR、LOGIN_FAILED、START_ERROR</td></tr>
+      <tr><td>警告</td><td><code>#f5a524</code>（amber）</td><td>告警、CHECK_FAILED、待确认</td></tr>
+      <tr><td>启动中</td><td><code>#3b82f6</code>（blue）</td><td>STARTING、STOPPING</td></tr>
+      <tr><td>重连中</td><td><code>#f97316</code>（orange）</td><td>RECONNECTING</td></tr>
+      <tr><td>未知 / 停止</td><td><code>#98a2b8</code>（gray）</td><td>STOPPED、DISABLED、UNKNOWN</td></tr>
+      <tr><td>紫</td><td><code>#8b5cf6</code>（violet）</td><td>udp 类（udp / sudp）类型徽标</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>圆角三档：按钮 / 输入 8、卡片 12、弹窗与大面板 16；阴影三档：卡片、下拉弹层、抽屉 / 模态各一档；</li>
+    <li>字号基准 <strong>14px</strong>；<strong>等宽字体</strong>用于地址、隧道名、SHA-256 等需要逐字符核对的内容；</li>
+    <li>Element Plus 主题覆盖（<code>element.scss</code>）：primary 取 <code>--p</code> 系、圆角统一 8px；Tailwind 只用布局工具类（flex / grid / 间距），不引入其配色与组件皮肤。</li>
+  </ul>
+  <h3>状态胶囊与类型徽标</h3>
+  <table>
+    <thead><tr><th>组件</th><th>规格</th></tr></thead>
+    <tbody>
+      <tr><td><code>StatePill</code>（实例）</td><td>RUNNING 运行中（green）· STARTING 启动中（blue）· RECONNECTING 重连中（orange）· CRASHED / ERROR 异常（red）· STOPPED 停止（gray）· UNKNOWN 未知（gray）</td></tr>
+      <tr><td><code>StatePill</code>（登录）</td><td>LOGGED_IN 已登录（green）· NOT_LOGGED_IN 未登录（gray）· LOGIN_FAILED 登录失败（red）</td></tr>
+      <tr><td><code>StatePill</code>（隧道）</td><td>ONLINE 在线（green）· OFFLINE 离线（gray）· START_ERROR 启动被拒（red）· CHECK_FAILED 健康检查失败（amber）· DISABLED 已停用（gray）· UNKNOWN 未知（gray）</td></tr>
+      <tr><td><code>TypeBadge</code></td><td>代理类型缩写徽标；udp / sudp 用 violet，visitor 用描边样式，其余中性底色</td></tr>
+    </tbody>
+  </table>
+
+  <h2>图表规范</h2>
+  <p>所有 ECharts 经 <code>useEcharts</code> 接入：初始化注入主题色、监听容器尺寸自动 resize、组件卸载时 dispose。系列规范：</p>
+  <table>
+    <thead><tr><th>图表</th><th>组件</th><th>形式</th></tr></thead>
+    <tbody>
+      <tr><td>流量趋势</td><td><code>TrafficChart</code></td><td>上行 / 下行两条渐变面积图，按实例堆叠可切换</td></tr>
+      <tr><td>节点延迟</td><td><code>LatencyChart</code></td><td>多折线（每节点一条，颜色取状态色）+ 当前值 / 均值 / 峰值表</td></tr>
+      <tr><td>可用性热力图</td><td><code>AvailabilityHeatmap</code></td><td>每条隧道一行 × 30 个时间桶，五档颜色（可用率越高越绿）<span class="st st-todo">待确认</span> 分档数值</td></tr>
+      <tr><td>状态时间线</td><td><code>StatusTimeline</code></td><td>自定义色带：在线（绿）/ 重连（橙）/ 不可用（红）/ 未采样（灰）</td></tr>
+      <tr><td>进程资源</td><td>内嵌迷你曲线</td><td>StatCard 趋势线与实例详情的 CPU / 内存曲线</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>空状态规则</strong>：数据不可用时用 <code>EmptyState</code> 写明原因（如“流量数据仅自建 frps 可用”“节点尚未完成首次探测”），<strong>不用空白或 0 冒充</strong>（概览决策 D8）；</li>
+    <li><strong>服务端降采样</strong>：<code>/monitor/series/</code> 短范围读 Redis 原始值、长范围读聚合表并自动降采样，前端按返回点数直接绘制，不做二次抽稀；</li>
+    <li>图表颜色一律引用状态 token，不在图表配置里写死 hex。</li>
+  </ul>
+
+  <h2>关键组件与页面拼装</h2>
+  <p>每个页面的布局与交互规格见<a href="modules.html">功能模块与页面设计</a>，这里只回答“由哪些组件拼成、调哪些接口”：</p>
+  <table>
+    <thead><tr><th>页面</th><th>路由</th><th>组件拼装</th><th>主要接口</th></tr></thead>
+    <tbody>
+      <tr><td>登录页</td><td><code>/login</code></td><td>品牌面板 + 登录卡片（验证码表单）</td><td><code>/auth/captcha/</code> · <code>/auth/login/</code> · startSsoLogin</td></tr>
+      <tr><td>回调页</td><td><code>/sso-callback</code></td><td>过渡页（转圈 / 错误 + 两个出口）</td><td>consumeSsoCallback · <code>/sso/login/</code></td></tr>
+      <tr><td>仪表盘</td><td><code>/dashboard</code></td><td>Hero 横幅、StatCard ×4（迷你趋势）、TrafficChart、链路拓扑、告警列表、事件时间线、基座状态卡</td><td><code>/monitor/overview/</code></td></tr>
+      <tr><td>实例列表</td><td><code>/instances</code></td><td>筛选栏、表格 / 卡片切换、StatePill、ConfirmDialog</td><td><code>/instances/</code> · <code>start/stop/restart/</code></td></tr>
+      <tr><td>实例详情</td><td><code>/instances/:id</code></td><td>6 页签：概览（隧道表 + StatCard 迷你曲线）、隧道、日志（LogConsole）、配置（ConfigViewer / ConfigDiff）、监控（StatusTimeline / LatencyChart）、事件</td><td><code>/instances/{id}/…</code> · <code>/configs/{id}/…</code> · sub / unsub</td></tr>
+      <tr><td>隧道</td><td><code>/tunnels</code></td><td>TypeBadge、表格、TunnelDrawer（链路图 + 字段表 + 探测）</td><td><code>/tunnels/</code> · <code>probe/</code></td></tr>
+      <tr><td>导入向导</td><td><code>/import</code></td><td>4 步：来源卡（上传 / 粘贴 / URL）→ 预检清单（三色）+ 原名保证横幅 → 运行设置 → 结果卡</td><td><code>/configs/parse/</code> · <code>/configs/</code></td></tr>
+      <tr><td>配置文件</td><td><code>/configs</code></td><td>格式徽标、状态胶囊、SHA-256 短码表格</td><td><code>/configs/</code></td></tr>
+      <tr><td>配置详情</td><td><code>/configs/:id</code></td><td>页签：原始文件 / 派生 / 差异（ConfigViewer / ConfigDiff）、版本历史；右侧栏 verify 与不变量结果</td><td><code>raw/derived/diff/verify/export</code></td></tr>
+      <tr><td>节点</td><td><code>/nodes</code></td><td>NodeCard 卡片网格（延迟大数字 + 迷你曲线）</td><td><code>/nodes/</code></td></tr>
+      <tr><td>节点详情</td><td><code>/nodes/:id</code></td><td>LatencyChart、可用性色带、该节点实例 / 隧道表、编辑抽屉</td><td><code>/nodes/{id}/</code> · <code>probe/</code></td></tr>
+      <tr><td>监控中心</td><td><code>/monitoring</code></td><td>4 页签：TrafficChart、AvailabilityHeatmap、LatencyChart、进程资源曲线；时间范围 + 对象选择</td><td><code>/monitor/series/</code> · <code>/monitor/availability/</code></td></tr>
+      <tr><td>告警</td><td><code>/alerts</code></td><td>4 页签：事件表（行展开时间线）、RuleCard、渠道卡 + 测试、静默表</td><td><code>/alerts/events|rules|channels|silences/</code></td></tr>
+      <tr><td>日志中心</td><td><code>/logs</code></td><td>两页签（frpc / 系统）、LogConsole 查询模式、实时尾随开关、导出</td><td><code>/logs/frpc/</code> · <code>/logs/system/</code></td></tr>
+      <tr><td>frpc 程序</td><td><code>/binaries</code></td><td>版本表（哈希、校验状态）、下载进度（binary.progress）、ConfirmDialog</td><td><code>/binaries/</code> · <code>download/verify/set-default/</code></td></tr>
+      <tr><td>成员与角色</td><td><code>/members</code></td><td>成员表（分配角色）、角色表 + 权限树抽屉</td><td><code>/members/</code> · <code>/roles/</code> · <code>sync/</code></td></tr>
+      <tr><td>审计日志</td><td><code>/audit</code></td><td>操作 / 登录两页签、详情抽屉（参数已打码）、回传状态小标</td><td><code>/audit/operations/</code> · <code>/audit/logins/</code></td></tr>
+      <tr><td>系统设置</td><td><code>/settings</code></td><td>左侧分组导航 + 表单（8 组）、后台任务表、基座状态卡与测试按钮</td><td><code>/settings/</code> · <code>/settings/jobs/</code> · <code>/prism/status|check|test-log/</code></td></tr>
+      <tr><td>403 / 404</td><td><code>/403</code> · 404</td><td>EmptyState（403 说明缺哪个权限；404 回仪表盘）</td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <h2>权限、文案与性能</h2>
+  <ul>
+    <li><strong>v-perm 指令</strong>（<code>directives/perm.ts</code>）：<code>v-perm="'frp:instance:start'"</code>，无权限的按钮直接不渲染；前端隐藏只是体验，后端按权限串强制（见<a href="security.html">安全设计</a>「权限模型」）；</li>
+    <li><strong>文案</strong>：集中在 zh-CN 字典（<code>utils/http/errorText.ts</code>），按 <code>msgCode</code> 取；首版仅中文，但键结构预留 i18n 替换；</li>
+    <li><strong>路由懒加载</strong>：views 目录全部动态 <code>import()</code>，登录、回调与错误页常驻打包；</li>
+    <li><strong>日志台</strong>：500 行环形缓冲（与 Redis 环形缓冲容量一致，超出丢最旧）+ 虚拟滚动，长日志不卡渲染；</li>
+    <li><strong>表格</strong>：一律服务端分页（<code>page / page_size</code>，默认 20、最大 100），前端不做全量拉取；</li>
+    <li><strong>筛选状态</strong>：列表页筛选条件写入 URL query（hash 路由查询串），刷新与分享链接都能还原视图。</li>
+  </ul>
+
+  <h2>构建与部署衔接</h2>
+  <ul>
+    <li><strong>二级路径</strong>：Vite <code>base</code> 取 <code>VITE_BASE_URL</code>（如 <code>/frpmgr/</code>），构建后静态资源引用与 <code>import.meta.env.BASE_URL</code> 都带前缀；</li>
+    <li><strong>回调地址</strong> = 页面所在目录 + <code>#/sso-callback</code>（由当前 pathname 拼出，不写死根路径）；<strong>每一种访问地址</strong>（直连、带前缀直连、经统一入口）都要在基座「业务系统」登记，回调地址必须与登记完全一致，见<a href="prism-integration.html">基座接入</a>；</li>
+    <li><strong>构建产物</strong> <code>dist/</code> 交给 Nginx 静态服务，<code>/api</code> 与 <code>/api/ws</code> 由 Nginx 反代到后端，HTTPS 在 Nginx 终止；细节见<a href="deployment.html">部署方案</a>，本地启动见<a href="dev-environment.html">开发环境</a>。</li>
+  </ul>
+  <table>
+    <thead><tr><th>变量</th><th>文件</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>VITE_BASE_URL</code></td><td><code>.env.production</code>（开发为 <code>/</code>）</td><td>部署前缀，决定静态资源路径与回调目录</td></tr>
+      <tr><td><code>VITE_API_URL</code></td><td><code>.env.development</code> / <code>.env.production</code></td><td>接口前缀（axios baseURL）；开发 <code>/api</code>，经 Vite 代理到 <code>127.0.0.1:8012</code></td></tr>
+      <tr><td><code>VITE_PRISM_BASE</code></td><td><code>.env.development</code> / <code>.env.production</code></td><td>基座前端地址（授权页 = 该地址 + <code>/#/sso/authorize</code>）；<strong>为空时登录页只剩本地表单</strong></td></tr>
+    </tbody>
+  </table>
+  <div class="callout note"><strong>与原型的关系</strong>原型是纯静态页面（hash 路由、无构建），本篇与<a href="modules.html">功能模块与页面设计</a>共同构成它的规格；实施节奏见<a href="plan.html">实施计划</a>。</div>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

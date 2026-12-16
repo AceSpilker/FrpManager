@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实施计划与待确认 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>实施计划与待确认</h1>
+  <p class="lead">从设计到可用分几个里程碑、每个里程碑交付什么、怎么验收，以及需要你拍板的问题。</p>
+
+  <h2>当前状态</h2>
+  <div class="callout note"><strong>设计阶段</strong>仓库处于设计阶段：文档中心 14 篇与高保真原型已交付（页面、交互、三档宽度均已定稿），业务代码尚未落地，按本篇里程碑推进。</div>
+  <table>
+    <thead><tr><th>交付物</th><th>内容</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>设计文档中心</td><td>概览 / 架构 / frp 引擎 / 基座接入 / 模块 / 数据库 / API / 监控 / 安全 / 前端 / 流程 / 开发环境 / 部署 / 本篇</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>高保真原型</td><td><code>prototype/</code>：14 个一级页面 + 3 个二级页面与全局组件，hash 路由、无构建步骤</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>NAS 资源认领</td><td>MySQL 库 <code>frpmanager_dev</code> / 账号、Redis DB 10，并在隔离规划登记</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>后端工程</td><td>Django 工程、公共层 / system 域、frp 业务、engine</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>前端工程</td><td>Vue 3 工程、全量页面按原型实现</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>部署物</td><td><code>deploy/</code>：Dockerfile、Compose、Nginx、备份脚本、上线清单</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>里程碑总览</h2>
+  <p>六个里程碑按顺序推进，M0–M2 是关键路径（引擎能跑才有后面的一切）。预估为<strong>粗估</strong>，供排期参考。</p>
+  <table>
+    <thead><tr><th>里程碑</th><th>范围</th><th>交付物</th><th>验收标准</th><th>预估（粗估）</th></tr></thead>
+    <tbody>
+      <tr><td><span class="st st-todo">M0</span> 脚手架与基座接入</td><td>Django 工程、common / system、prism_hooks、SSO 登录端到端、审计与回传、心跳</td><td>可登录的空系统</td><td>基座账号登录进系统；<code>prism_check</code> 通过；基座能看到业务日志与在线状态</td><td>3–5 人日</td></tr>
+      <tr><td><span class="st st-todo">M1</span> 配置引擎</td><td>四格式解析、预检、配置库与版本、派生配置与三道校验、frpc 程序管理（上传 / 下载 / 校验）</td><td>导入 → 版本 → 校验链路</td><td>任意一份购买的配置导入后「隧道名称逐字符一致」；<code>frpc verify</code> 通过；差异页只出现本地键</td><td>5–8 人日</td></tr>
+      <tr><td><span class="st st-todo">M2</span> 进程引擎</td><td><code>run_engine</code> 守护、生命周期状态机、日志采集与事件、管理 API 轮询、WS 状态推送</td><td>实例可启停、可观测</td><td>启停重启可靠；<code>kill -9</code> frpc 后自动恢复；engine 重启不丢隧道；实例详情日志实时</td><td>5–8 人日</td></tr>
+      <tr><td><span class="st st-todo">M3</span> 监控告警</td><td>三类探测、指标存储聚合、可用性、内置规则、通知渠道</td><td>告警闭环</td><td>停本地服务 / 断节点 / 停 frpc 分别触发对应规则并收到通知；恢复自动关闭</td><td>4–6 人日</td></tr>
+      <tr><td><span class="st st-todo">M4</span> 前端全量页面</td><td>按原型实现 14 个一级页面 + 3 个二级页面与全局组件</td><td>与原型一致的界面</td><td>与原型逐页对照；1440 / 1366 / 1280 三档宽度无整页滚动</td><td>8–12 人日</td></tr>
+      <tr><td><span class="st st-todo">M5</span> 部署与验收</td><td>Compose、Nginx、统一入口 <code>/frpmgr/</code>、备份脚本、上线清单</td><td>NAS 上线运行</td><td>NAS 上线并稳定运行 7 天</td><td>2–3 人日</td></tr>
+    </tbody>
+  </table>
+  <p>合计约 27–42 人日（粗估）。每个里程碑的详细范围见对应设计文档：<a href="prism-integration.html">基座接入</a>（M0）、<a href="frp-engine.html">frp 引擎设计</a>（M1–M2）、<a href="monitoring.html">监控与告警</a>（M3）、<a href="modules.html">功能模块与页面设计</a>（M4）、<a href="deployment.html">部署方案</a>（M5）。</p>
+
+  <h2>任务分解</h2>
+
+  <h3>M0 · 脚手架与基座接入</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>仓库脚手架</td><td>backend / frontend 工程骨架、requirements、.env.example、pytest / ruff / vue-tsc 配置</td><td>—</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>公共层</td><td>模型基类、统一响应体、异常、分页、trace_id 中间件</td><td>脚手架</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>system 域</td><td>用户 / 角色 / 权限串 / 登录与操作日志 / 参数表</td><td>公共层</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>本地登录</td><td>账号密码 + 图形验证码 + JWT 签发刷新</td><td>system 域</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>prism-open 接入</td><td>INSTALLED_APPS、会话校验中间件、错误 Handler、<code>prism_hooks.py</code>、影子用户</td><td>脚手架</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>SSO 端到端</td><td>前端 prism-sso 两步 + 后端票据换身份 + Webhook 接收端</td><td>prism-open、本地登录</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>审计与回传</td><td>审计中间件、三类日志回传、心跳线程</td><td>prism-open</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>管理命令</td><td><code>init_data</code> / <code>generate_master_key</code> / <code>prism_check</code> 等</td><td>system 域</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>M0 验收</td><td>按「里程碑总览」验收标准逐条核对</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>M1 · 配置引擎</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>四格式解析</td><td>tomlkit / PyYAML / json / configparser+键名映射 → <code>ParsedConfig</code>；报错只报行列号</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>配置库与版本</td><td>原件逐字节存储（SHA-256、0600、附件目录）、版本链</td><td>解析</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>导入预检</td><td>必填 / 重名 / 冲突 / 程序匹配 / 敏感识别清单</td><td>解析、程序管理</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>派生配置</td><td>叠加白名单 + 无损转换（非 TOML），生成算法与不变量断言</td><td>配置库</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>三道校验</td><td>投影比对 + <code>frpc verify</code> + 运行时比对（第三道挂 M2）</td><td>派生配置</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>frpc 程序管理</td><td>上传 / GitHub 下载（镜像加速）/ SHA-256 校验 / 版本匹配</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>版本差异与回滚</td><td>diff API、apply（reload / restart 策略）、回滚即 apply 旧版</td><td>配置库</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>M1 验收</td><td>真实购买配置导入核对：逐字符一致 + verify 通过</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>M2 · 进程引擎</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>run_engine 骨架</td><td>对齐循环、Redis 指令 / 状态频道（<code>frpmgr:engine:cmd</code> / <code>frpmgr:engine:state</code>）</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>生命周期状态机</td><td>启动 / 停止 / 重启流程、状态发布、心跳</td><td>骨架</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>启动前检查链</td><td>程序可执行、文件哈希、两道校验、管理端口池占用</td><td>状态机、M1</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>日志采集管线</td><td>落盘轮转 + Redis 环形缓冲 + 事件提取（登录成败 / 断连 / 代理状态）</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>崩溃退避</td><td>指数退避重启、归零规则、不重试归类（ERROR）</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>管理 API 轮询</td><td>六状态映射、Basic 认证、热重载（reload）</td><td>检查链</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>engine 重启对齐</td><td>PID 文件扫描、收养存活进程、按期望状态重拉</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>WS 状态推送</td><td>ticket 鉴权、订阅 <code>frpmgr:engine:state</code> 推前端</td><td>骨架</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>M2 验收</td><td>可靠性演练：<code>kill -9</code> frpc、重启 engine、日志实时</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>M3 · 监控告警</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>三类探测</td><td>本地服务 / 节点 / 公网入口探测任务（<code>io</code> 队列）</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>指标存储聚合</td><td>Redis 环形缓冲（48h）+ 小时 / 日聚合落 MySQL</td><td>探测</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>可用性</td><td>可用率计算、监控中心数据接口</td><td>聚合</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>内置告警规则</td><td>进程 / 登录 / 隧道 / 本地服务 / 节点 / 公网入口按层划分</td><td>聚合</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>告警事件</td><td>触发 / 恢复 / 确认 / 静默，状态流转</td><td>规则</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>通知渠道</td><td>Webhook + 邮件，发送记录与重试</td><td>告警事件</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>M3 验收</td><td>三类故障注入分别触发对应规则，恢复自动关闭</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>M4 · 前端全量页面</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>全局组件</td><td>布局框架、菜单路由、状态胶囊、拓扑图、日志查看器、导入向导骨架</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>登录与总览</td><td>登录页、回调页、仪表盘</td><td>全局组件</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>穿透管理页</td><td>实例列表 / 详情（多页签）、隧道、节点与节点详情</td><td>全局组件、M2</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>配置页</td><td>导入向导四步、配置文件库、配置详情（版本 / 差异 / 回滚）</td><td>全局组件、M1</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>监控告警页</td><td>监控中心、告警（规则 / 事件 / 静默）</td><td>全局组件、M3</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>系统页</td><td>日志中心、frpc 程序、成员与角色、审计日志、系统设置</td><td>全局组件、M0</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>M4 验收</td><td>与原型逐页对照、三档宽度回归</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>M5 · 部署与验收</h3>
+  <table>
+    <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>镜像与构建</td><td>backend / frontend Dockerfile、<code>deploy/build-images.sh</code>（vendor 私有包）</td><td>M1–M4</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>编排与网关</td><td>docker-compose.yml、<code>deploy/.env</code>、nginx.conf（<code>/frpmgr/</code> 二级路径）</td><td>镜像</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>NAS 落位</td><td>目录规划、<code>docker load</code>、<code>compose up</code>、健康检查全绿</td><td>编排</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>基座生产登记</td><td>生产环境业务系统、回调地址、独立 app_secret</td><td>NAS 落位</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>备份脚本</td><td><code>deploy/scripts/backup.sh</code>：mysqldump + tar var/，保留 14 份，定时触发</td><td>编排</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>上线清单</td><td>生产安全清单逐项过一遍 + 首次上线步骤演练</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>稳定观察</td><td>NAS 上线稳定运行 7 天，期间无未处置告警</td><td>上线清单</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>风险与对策</h2>
+  <table>
+    <thead><tr><th>风险</th><th>影响</th><th>对策</th></tr></thead>
+    <tbody>
+      <tr><td>frp 各版本行为差异</td><td>旧版不支持 <code>webServer</code>、键名不同</td><td>预检按实际程序版本检测；原生模式兜底；程序库多版本并存</td></tr>
+      <tr><td>服务商定制客户端与错误文案</td><td>登录失败归类不准</td><td>错误特征库可配置、保留脱敏原文；按服务商沉淀规则</td></tr>
+      <tr><td>macOS 开发 vs Linux 容器</td><td>路径 / 权限 / 信号行为差异</td><td>engine 抽象进程操作；关键路径集成测试在 Linux 容器内跑一遍</td></tr>
+      <tr><td>GitHub 下载不可达</td><td>程序库下载失败</td><td>镜像加速地址 + 手动上传兜底</td></tr>
+      <tr><td>NAS 资源未认领</td><td>后端连不上库，M0 无法开始</td><td>M0 前完成认领与登记，见<a href="dev-environment.html">开发环境（NAS）</a></td></tr>
+      <tr><td>prism-open 已知缺陷（<code>PrismLogMiddleware</code> 不存在、<code>prism_bind_roles</code> 参数 bug）</td><td>审计自动回传与批量角色导入落空</td><td>自写审计中间件显式调用 <code>shipper</code>；首版用成员页分配角色；缺陷反馈基座维护者（见<a href="prism-integration.html">基座接入</a> · 已知差异）</td></tr>
+      <tr><td>engine 单点</td><td>engine 挂则隧道无人守护</td><td>重启按期望状态对齐 + 心跳告警（<code>/readyz</code> 与基座离线告警兜底）</td></tr>
+      <tr><td>管理端口冲突</td><td>实例启动失败</td><td>启动前端口池检测 + 端口池段可调</td></tr>
+      <tr><td>frpc 日志量大</td><td>磁盘膨胀</td><td>轮转（10MB × 5）+ 库里只存事件 + 周期清理任务</td></tr>
+      <tr><td>购买服务无流量数据</td><td>流量图缺数</td><td>诚实标注「不可用」；自建 frps 才有流量（决策 D8）</td></tr>
+      <tr><td>原型细节在实现时微调</td><td>与原型不完全一致</td><td>时间盒内允许微调，差异记录到<a href="modules.html">功能模块与页面设计</a>，不回改原型</td></tr>
+    </tbody>
+  </table>
+
+  <h2>需要你确认的问题</h2>
+  <ol>
+    <li><strong>部署目标</strong>：NAS Docker Compose 还是 Linux 主机 systemd？（建议 NAS Compose，与兄弟项目一致）</li>
+    <li><strong>app_key</strong>：用 <code>frpmanager</code> 是否可以？（建议用；基座里创建后不可改）</li>
+    <li><strong>本地账号登录</strong>：是否保留作为应急入口？（建议保留，上线后改强口令或在设置里关闭）</li>
+    <li><strong>自建 frps</strong>：是否有、是否需要采流量？（有则提供 dashboard 地址与账号；没有则流量图显示「不可用」）</li>
+    <li><strong>通知渠道</strong>：需要哪些？（建议首版 Webhook + 邮件，其余按需加）</li>
+    <li><strong>服务商清单</strong>：用了哪些 frp 服务商、是否有定制 frpc？（决定程序库预置版本与错误特征库初始内容）</li>
+    <li><strong>NAS 资源认领</strong>：Redis DB 10 与库名 <code>frpmanager_dev</code> 的认领（需按<a href="dev-environment.html">开发环境</a>在 NAS 创建并登记）</li>
+    <li><strong>英文界面</strong>：是否需要？（建议首版仅中文，文案按 msgCode 映射，后续可扩展）</li>
+    <li><strong>原型视觉</strong>：是否按「晴空青」主色定稿？（建议定稿，前端实现直接沿用原型设计变量）</li>
+    <li><strong>多主机执行节点</strong>：是否排进后续版本？（建议首版单机，数据模型已预留 <code>runner</code> 字段）</li>
+  </ol>
+
+  <h2>总体验收标准</h2>
+  <table>
+    <thead><tr><th>验收项</th><th>口径</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>购买的服务导入后原样可用</td><td>隧道名逐字符一致，导入到运行 ≤ 3 次点击</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>任意一层故障 5 分钟内有对应告警</td><td>进程 / 登录 / 隧道 / 本地服务 / 节点 / 公网入口，逐层注入验证</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>基座不可达不影响隧道</td><td>停掉基座，隧道保持在线，恢复后同步补齐</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>审计与回传完整</td><td>本地审计表完整；基座能看到 operation / login / error 三类</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>文档与实现一致</td><td>接口、错误码、页面与文档中心对照通过，差异回写文档</td><td><span class="st st-todo">待办</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>下一步</h2>
+  <ol>
+    <li>过一遍「需要你确认的问题」，逐项拍板（括号内为建议默认值）；</li>
+    <li>按<a href="dev-environment.html">开发环境（NAS）</a>认领 MySQL 库 / 账号与 Redis DB 10，并在隔离规划登记；</li>
+    <li>M0 脚手架与基座接入，跑通登录互通与日志回传；</li>
+    <li>M1 → M2 → M3 依序推进，每个里程碑结束跑对应验收清单；</li>
+    <li>M4 按原型实现全量页面，M5 上线 NAS 并稳定观察 7 天；</li>
+    <li>每个里程碑结束后同步更新对应文档（接口、数据库、部署等以实现为准），本篇的状态列随之更新。</li>
+  </ol>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

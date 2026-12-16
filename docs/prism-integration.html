@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>基座接入（登录互通 · 日志回传） · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>基座接入（登录互通 · 日志回传）</h1>
+  <p class="lead">FrpManager 作为独立业务系统接入 Prism 基座（BasicFramework）：登录互通、人员同步、日志回传、心跳、事件推送。基座管“谁能进这个系统”，FrpManager 管“进来以后能做什么”。</p>
+
+  <h2>接入模式</h2>
+  <p>基座提供两种接入方式：一是把功能写成基座内的业务模块；二是<strong>独立系统 + 开放接口工具包</strong>。FrpManager 采用第二种 —— 独立的 Django + Vue 工程，通过两个官方包与基座对话：</p>
+  <table>
+    <thead><tr><th>包</th><th>位置</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>prism-open</code>（Python，0.1.x）</td><td><code>BasicFramework/sdk/python</code>，导入名 <code>prism_open</code></td><td>开放接口客户端、票据换身份、会话校验、日志回传、心跳、变更流水、Webhook 验签、Django 集成与 5 条管理命令</td></tr>
+      <tr><td><code>prism-sso</code>（JS，0.1.x）</td><td><code>BasicFramework/sdk/js</code></td><td>前端两步：跳基座授权页、在回调页取票据</td></tr>
+    </tbody>
+  </table>
+  <p>实现范式与兄弟项目 CSCM、UAMP 完全一致：影子用户 + 带 <code>prism_sid</code> 的本地 JWT + Webhook 接收端 + 每分钟变更流水 + 心跳线程 + 日志回传。</p>
+
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">FrpManager</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-violet"><b>前端 prismSso.ts</b><span>发起登录 · 回调页取票据</span></div>
+        <div class="dg-box dg-c-violet"><b>auth/sso.py</b><span>票据换身份 · 签发本地 JWT</span></div>
+        <div class="dg-box dg-c-violet"><b>prism_hooks.py</b><span>影子用户 · 角色判定</span></div>
+        <div class="dg-box dg-c-violet"><b>LogShipper</b><span>三类日志批量回传</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">通道</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>登录互通</b><span>authorize → ticket → exchange</span></div>
+        <div class="dg-box dg-c-blue"><b>会话校验</b><span>session/check · 每 60s</span></div>
+        <div class="dg-box dg-c-blue"><b>人员同步</b><span>changes 游标拉取</span></div>
+        <div class="dg-box dg-c-blue"><b>日志回传</b><span>logs/batch</span></div>
+        <div class="dg-box dg-c-blue"><b>心跳</b><span>heartbeat · 每 60s</span></div>
+        <div class="dg-box dg-c-blue"><b>事件推送</b><span>Webhook · HMAC 验签</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">Prism 基座</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>人员与访问授权</b><span>谁能进 FrpManager</span></div>
+        <div class="dg-box dg-c-green"><b>登录会话</b><span>sid · 踢下线 · 单点登出</span></div>
+        <div class="dg-box dg-c-green"><b>业务日志</b><span>错误分组 · 统计 · 导出</span></div>
+        <div class="dg-box dg-c-green"><b>业务系统监控</b><span>在线状态 · 告警</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h2>基座侧登记</h2>
+  <p>由基座管理员在「业务管理 › 业务系统」新建，下面是 FrpManager 的建议值（<code>app_secret</code> 保存时一次性下发，只写入本机 <code>.env</code>）：</p>
+  <table>
+    <thead><tr><th>登记项</th><th>取值</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>系统标识 <code>app_key</code></td><td><code>frpmanager</code></td><td>创建后不可改</td></tr>
+      <tr><td>系统名称</td><td>FrpManager · frp 穿透管理</td><td>—</td></tr>
+      <tr><td>接口权限 scopes</td><td><code>user:read</code>、<code>role:read</code>、<code>dict:read</code>、<code>change:read</code>、<code>log:write</code>、<code>heartbeat:write</code>、<code>sso:user</code>、<code>sso:session</code></td><td>与 CSCM 相同的集合</td></tr>
+      <tr><td>鉴权方式</td><td>token</td><td>—</td></tr>
+      <tr><td>访问方式</td><td>指定人员</td><td>在「访问授权」里给需要的人开通</td></tr>
+      <tr><td>回传策略</td><td>all</td><td>开发机用 <code>PRISM_OPEN_LOG_MODE=failed_only</code> 本地覆盖，防脏数据</td></tr>
+      <tr><td>登录互通</td><td>开通；回调地址逐个登记</td><td>开发 <code>http://127.0.0.1:3008/#/sso-callback</code>；经统一入口 <code>https://&lt;入口&gt;/frpmgr/#/sso-callback</code>。<strong>必须与前端实际回调地址完全一致</strong></td></tr>
+      <tr><td>Webhook</td><td><code>POST &lt;FrpManager&gt;/api/v1/sso/webhook/</code>；订阅 <code>session.logout</code>、<code>user.changed</code></td><td>即时单点登出与人员变更</td></tr>
+    </tbody>
+  </table>
+
+  <h2>本系统配置</h2>
+  <pre><code># code/backend/.env（凭据不入库）
+PRISM_OPEN_BASE_URL=http://127.0.0.1:8000      # 开发：本机基座；部署：基座后端地址
+PRISM_OPEN_APP_KEY=frpmanager
+PRISM_OPEN_APP_SECRET=                         # 基座登记时下发的 bsk_ 密钥
+PRISM_OPEN_LOG_MODE=failed_only                # 开发机覆盖回传策略
+PRISM_SSO_ENABLED=true                         # false 时回退本地登录页
+FRPM_PUBLIC_URL=http://127.0.0.1:3008          # 本系统访问地址，用于拼回调
+
+# code/frontend/.env.development
+VITE_PRISM_BASE=http://127.0.0.1:8000          # 基座前端地址（授权页 = 该地址 + /#/sso/authorize）</code></pre>
+  <pre><code># config/settings/base.py（节选）
+INSTALLED_APPS = [..., "prism_open.django_app"]        # 提供 5 条管理命令
+MIDDLEWARE = [..., "apps.common.prism_auth.PrismSidCheckMiddleware"]  # 见“会话校验”
+LOGGING = {"handlers": {
+    "prism_error": {"()": "prism_open.django.PrismErrorHandler"}},   # ERROR 及以上回传
+    "root": {"handlers": ["console", "file_all", "prism_error"], ...}}
+PRISM_OPEN = {}                       # prism_open 直接读 PRISM_OPEN_* 环境变量
+PRISM_HOOKS = "prism_hooks"           # 项目根 prism_hooks.py
+PRISM_SSO = {"ENABLED": env("PRISM_SSO_ENABLED", "true") == "true",
+             "CALLBACK_PATH": "/#/sso-callback"}</code></pre>
+  <div class="callout note"><strong>安装方式</strong>开发：<code>pip install -e ../BasicFramework/sdk/python</code>、<code>npm install ../BasicFramework/sdk/js</code>（本地包，不发布）。部署：构建镜像时把两个包一并放入构建上下文（<code>vendor/</code>），做法见<a href="deployment.html">部署方案</a>。</div>
+
+  <h2>登录互通</h2>
+
+  <h3>完整时序</h3>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">① 发起</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box"><b>路由守卫</b><span>未登录且开通了登录互通</span></div>
+        <span class="dg-h"><i>跳转</i></span>
+        <div class="dg-box dg-c-blue"><b>基座授权页</b><span>base + /#/sso/authorize?app_key&amp;redirect_uri&amp;state</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">② ③ 基座</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>预检</b><span>系统 / 回调地址 / 已登录</span></div>
+        <span class="dg-h"><i>需要时</i></span>
+        <div class="dg-box dg-c-blue"><b>基座登录</b><span>验证码 · TOTP · 锁定</span></div>
+        <span class="dg-h"><i>签发</i></span>
+        <div class="dg-box dg-c-blue"><b>一次性票据</b><span>tkt_ · 60 秒 · 只能用一次</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">④ ⑤ ⑥ FrpManager</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-violet"><b>回调页</b><span>校验 state · 清地址栏</span></div>
+        <span class="dg-h"><i>ticket</i></span>
+        <div class="dg-box dg-c-violet"><b>POST /sso/login/</b><span>SDK exchange → 影子用户 → 本地角色 → JWT(含 sid)</span></div>
+        <span class="dg-h"><i>回跳</i></span>
+        <div class="dg-box dg-c-violet"><b>原目标页</b><span>注册菜单路由</span></div>
+      </div></div>
+    </div>
+  </div>
+  <p>票据换身份返回 <code>{sid, expires_in, user{id, username, nickname, email, phone, dept_id, dept_name, …}, auth_time, mfa_verified}</code>。基座<strong>不下发角色</strong>；本地角色由 FrpManager 自己的表决定。</p>
+
+  <h3>前端</h3>
+  <pre><code>// src/composables/prismSso.ts —— 基座地址未配置时不要调用，保持本地登录页
+import { startSsoLogin } from 'prism-sso'
+export const PRISM_BASE = import.meta.env.VITE_PRISM_BASE || ''
+export function startPrismSso(currentPath: string) {
+  if (!PRISM_BASE) return
+  const base = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/`   // 支持二级路径部署 /frpmgr/
+  return startSsoLogin({ base: PRISM_BASE, appId: 'frpmanager',
+    callbackPath: `${base}#/sso-callback`, currentPath })
+}
+
+// src/views/sso-callback/index.vue —— 回调页
+const { ticket, back } = consumeSsoCallback({ appId: 'frpmanager' })   // state 不符会抛错
+const data = await http.post('/api/v1/sso/login/', { ticket }, { silent: true })
+setTokens(data.token, data.refreshToken)
+await auth.fetchMe(); addMenuRoutes(auth.menus); await router.replace(back || '/dashboard')</code></pre>
+  <p>回调页有三种呈现：正在登录（转圈过渡）、登录未完成（按 <code>msgCode</code> 给出具体原因，并提供“重试登录互通”“使用本地账号登录”两个出口）、会话已被基座结束（提示后重新走登录互通）。</p>
+
+  <h3>后端</h3>
+  <pre><code># apps/auth/sso.py
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def sso_login(request):
+    ticket = (request.data or {}).get("ticket", "")
+    if not ticket:
+        raise BizError(403, "AUTH.SSO_TICKET_INVALID", "票据缺失")
+    try:
+        identity = Sso(PrismOpenClient(PrismConfig.load())).exchange(ticket)
+    except TicketInvalid:    raise BizError(401, "AUTH.SSO_TICKET_INVALID", "票据无效或已过期")
+    except AccessDenied:     raise BizError(403, "AUTH.SSO_ACCESS_DENIED", "您没有该系统的访问权限")
+    except UserUnavailable:  raise BizError(403, "AUTH.SSO_USER_DISABLED", "账号已停用")
+    except PrismError:       raise BizError(503, "AUTH.SSO_UNAVAILABLE", "登录互通暂不可用，请重试或使用本地账号")
+
+    snapshot = identity["user"]
+    user = User.objects.filter(sso_user_id=snapshot["id"], status=True, del_flag=False).first() \
+           or prism_hooks.upsert_user(snapshot)             # 首次进入：建影子用户
+    if not prism_hooks.user_has_local_role(user):
+        raise BizError(403, "AUTH.SSO_NO_LOCAL_ROLE", "您的账号尚未分配本系统角色，请联系管理员")
+
+    sid = identity["sid"]
+    refresh = RefreshToken.for_user(user)
+    refresh["prism_sid"] = sid                               # 认证类据此做会话校验
+    LoginLog.objects.create(username=user.username, ok=True, msg_code="SYS.OK", way="sso", ip=ip, user_agent=ua)
+    shipper_login(user.username, True, "SYS.OK", ip, ua)      # 回传 login 日志
+    return Response(ok({"token": str(refresh.access_token), "refreshToken": str(refresh),
+                        "sid": sid, "user": user_payload(user), "viaPrism": True}))</code></pre>
+  <h4>失败原因与前端文案</h4>
+  <table>
+    <thead><tr><th>HTTP</th><th>msgCode</th><th>界面提示</th></tr></thead>
+    <tbody>
+      <tr><td>—</td><td><code>PRISM_SSO_STATE_MISMATCH</code>（前端抛出）</td><td>链接校验失败，请从业务系统重新进入</td></tr>
+      <tr><td>401</td><td><code>AUTH.SSO_TICKET_INVALID</code></td><td>登录链接已过期，请重试</td></tr>
+      <tr><td>403</td><td><code>AUTH.SSO_ACCESS_DENIED</code></td><td>您没有该系统的访问权限</td></tr>
+      <tr><td>403</td><td><code>AUTH.SSO_USER_DISABLED</code></td><td>账号已停用</td></tr>
+      <tr><td>403</td><td><code>AUTH.SSO_NO_LOCAL_ROLE</code></td><td>账号尚未分配本系统角色，请联系管理员</td></tr>
+      <tr><td>503</td><td><code>AUTH.SSO_UNAVAILABLE</code></td><td>登录互通暂不可用，可重试或使用本地账号</td></tr>
+    </tbody>
+  </table>
+
+  <h3>会话校验与单点登出</h3>
+  <ul>
+    <li><strong>认证类</strong> <code>PrismSidAuthentication(JWTAuthentication)</code>：令牌校验通过后，若载荷带 <code>prism_sid</code>，调用 SDK <code>Sso.check(sid)</code>；结果缓存 60 秒；<code>active=false</code> → 401。刷新令牌走同一认证类，所以刷新时同样校验；</li>
+    <li><strong>被动通道</strong>：基座踢人、停用、撤销授权、全端登出时会推送 Webhook <code>session.logout</code>，接收端验签后把 <code>sid</code> 写入 Redis 黑名单（24 小时），所有 worker 即时生效；没有 Webhook 时由上一条的 60 秒校验兜底；</li>
+    <li><strong>登出</strong>：本地 <code>POST /api/v1/auth/logout/</code> → 把 JWT 加入黑名单 → 调用 SDK <code>Sso.end(sid)</code> 通知基座结束会话（尽力而为）；</li>
+    <li><strong>可用性优先</strong>：基座不可达时本地会话照常有效，不阻塞业务。</li>
+  </ul>
+
+  <h3>本地登录（应急入口）</h3>
+  <p>登录页默认突出“使用基座账号登录”；“使用本地账号登录”折叠在下方，<code>/login?local=1</code> 直接展开。本地账号必须有可用口令（影子用户没有），可在系统设置里关闭这个入口。基座未配置（<code>VITE_PRISM_BASE</code> 为空）时登录页就是纯本地登录。</p>
+
+  <h2>人员与角色</h2>
+
+  <h3>影子用户</h3>
+  <p>本地 <code>fm_user</code> 增加 <code>sso_user_id</code>（唯一、可空）。基座人员首次登录互通时自动建立影子用户（无口令，只能经登录互通进入）；也可由同步任务提前建立。账号的增删改、停用、密码策略全部在基座完成，FrpManager 的成员页是<strong>只读</strong>的，唯一能做的是分配本地角色。</p>
+
+  <h3>钩子模块 prism_hooks.py</h3>
+  <p>工具包通过 <code>settings.PRISM_HOOKS</code> 加载项目根目录的 <code>prism_hooks.py</code>，按契约实现：</p>
+  <table>
+    <thead><tr><th>函数</th><th>用途</th><th>被谁调用</th></tr></thead>
+    <tbody>
+      <tr><td><code>upsert_user(snapshot)</code></td><td>按基座快照建 / 更新影子用户，同步启用状态</td><td>SSO 登录、全量同步、变更流水、Webhook</td></tr>
+      <tr><td><code>find_user_by_base_id(id)</code></td><td>按绑定列查本地用户</td><td>登录互通</td></tr>
+      <tr><td><code>user_has_local_role(user)</code></td><td>没有任何启用中的本地角色 → 拒绝进入（超管放行）</td><td>SSO 登录</td></tr>
+      <tr><td><code>all_local_users()</code> / <code>bind(user, base_id)</code></td><td>按用户名把已有本地账号绑到基座 id（保留原本地口令）</td><td><code>prism_bind_users</code></td></tr>
+      <tr><td><code>bind_roles(mapping, dry_run)</code></td><td>给绑定用户批量分配本地角色（全新环境导入首批管理员）</td><td><code>prism_bind_roles</code></td></tr>
+      <tr><td><code>set_access(user_id, granted)</code></td><td>访问授权被撤销 → 本地停用；重新授权 → 恢复</td><td>变更流水 <code>access.*</code></td></tr>
+      <tr><td><code>on_logout(sid)</code></td><td>会话结束 → 写 sid 黑名单</td><td>Webhook <code>session.logout</code></td></tr>
+      <tr><td><code>on_sync_event(event)</code></td><td>人员变更事件的统一入口</td><td>Webhook <code>user.changed</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>本地角色</h3>
+  <table>
+    <thead><tr><th>角色</th><th>编码</th><th>权限概要</th></tr></thead>
+    <tbody>
+      <tr><td>系统管理员</td><td><code>R_ADMIN</code></td><td>全部，含成员角色、系统设置、凭证显示</td></tr>
+      <tr><td>运维</td><td><code>R_OPS</code></td><td>实例启停重启、导入配置、查看日志与监控、处理告警</td></tr>
+      <tr><td>只读</td><td><code>R_VIEWER</code></td><td>查看全部页面，不能做任何写操作</td></tr>
+    </tbody>
+  </table>
+
+  <h3>变更同步</h3>
+  <table>
+    <thead><tr><th>通道</th><th>频率</th><th>处理</th></tr></thead>
+    <tbody>
+      <tr><td>变更流水（拉）</td><td>Celery beat 每分钟</td><td><code>ChangeFeed.poll_once()</code>：<code>user</code> 变更 → upsert；<code>user</code> 删除 → 停用；<code>access.grant / revoke</code> → 恢复 / 停用。游标存 Redis；游标过期触发全量同步。基座不可达时吞掉异常，下轮重试</td></tr>
+      <tr><td>Webhook（推）</td><td>实时</td><td><code>user.changed</code> → <code>on_sync_event</code>，按 <code>delivery</code> 键去重</td></tr>
+      <tr><td>全量同步</td><td>手动 / 游标重置时</td><td>遍历可见人员逐个 upsert，并校准游标</td></tr>
+    </tbody>
+  </table>
+
+  <h2>日志回传</h2>
+
+  <h3>回传什么、不回传什么</h3>
+  <table>
+    <thead><tr><th>类型</th><th>触发</th><th>FrpManager 里的例子</th></tr></thead>
+    <tbody>
+      <tr><td><code>operation</code></td><td>所有写操作（不安全的 HTTP 方法）成功或失败</td><td>启动 / 停止 / 重启实例、导入配置、修改叠加项、确认告警、修改设置、分配角色</td></tr>
+      <tr><td><code>login</code></td><td>登录、登出、认证失败</td><td>登录互通成功、本地登录失败、票据被拒、会话被基座结束</td></tr>
+      <tr><td><code>error</code></td><td>未捕获异常、ERROR 级日志、重要的运行错误</td><td>接口 500、不变量校验失败（<code>FRP.INVARIANT_BROKEN</code>）、frpc 反复崩溃</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn"><strong>不回传</strong>frpc 的运行日志（量大、可能含 token）、DEBUG / INFO 级应用日志、Nginx 访问日志、配置文件内容与任何密钥。基座的回传<strong>不承担审计留底</strong>：本地审计表才是完整记录，基座侧在不可达期间可能缺数。</div>
+
+  <h3>统一出口</h3>
+  <p>所有写操作都经过审计中间件 <code>OperationLogMiddleware</code>：本地写 <code>fm_operation_log</code>，同时调用 SDK <code>shipper.operation(...)</code>。业务代码不需要自己记得回传。</p>
+  <pre><code># apps/common/audit.py
+def ship_operation(request, response, user, cost_ms):
+    shipper = get_shipper()                      # 未配置基座时为 None
+    if shipper is None: return
+    ok_flag = getattr(response, "data", None) is not None and response.data.get("code", 0) == 0
+    shipper.operation(
+        action=action_of(request),               # 如 "instance.start"
+        ok=ok_flag,
+        module=module_of(request),               # 如 "frp.instance"
+        method=request.method, path=request.path,
+        target=target_of(request),               # 如 "inst:home-nas"
+        user_id=user.sso_user_id,                # 基座用户 id；未接入时为空
+        username=user.username,
+        code=biz_code(response),                 # 0 成功；失败为业务码
+        msg=msg_code(response),                  # 失败时的 msgCode
+        params=mask(request.data), ip=client_ip(request), cost_ms=cost_ms,
+        trace_id=get_trace_id())</code></pre>
+
+  <h3>字段映射</h3>
+  <table>
+    <thead><tr><th>基座字段</th><th>来源</th><th>约束</th></tr></thead>
+    <tbody>
+      <tr><td><code>event_id</code></td><td>SDK 自动生成 uuid4</td><td>幂等键，重复提交计入 duplicated</td></tr>
+      <tr><td><code>type</code></td><td><code>operation / login / error</code></td><td>必填</td></tr>
+      <tr><td><code>user_id</code> / <code>username</code></td><td>基座用户 id / 本地用户名</td><td>接入后按 id 合并轨迹</td></tr>
+      <tr><td><code>module</code> / <code>action</code></td><td><code>frp.instance</code> / <code>instance.start</code></td><td>固定命名，便于基座按模块统计</td></tr>
+      <tr><td><code>method</code> / <code>path</code> / <code>target</code></td><td>请求方法、路径、操作对象</td><td>path ≤ 255</td></tr>
+      <tr><td><code>ok</code> / <code>code</code> / <code>msg</code></td><td>业务结果</td><td>msg ≤ 512</td></tr>
+      <tr><td><code>params</code></td><td>请求参数 JSON，敏感键打码</td><td>≤ 2000；token / password / secret / authorization / cookie 一律 <code>***</code></td></tr>
+      <tr><td><code>ip</code> / <code>cost_ms</code> / <code>trace_id</code></td><td>客户端 IP、耗时、链路 id</td><td>trace_id 与本地日志一致，可对照排查</td></tr>
+      <tr><td><code>extra</code></td><td>异常日志的 <code>logger</code> / <code>stack</code>（≤ 4000 字符）</td><td>错误日志本地限流每分钟 50 条，超出计数随下一条带出</td></tr>
+    </tbody>
+  </table>
+
+  <h3>回传链路</h3>
+  <ul>
+    <li><strong>缓冲与批量</strong>：进程内缓冲，满 100 条或间隔 5 秒即发送；缓冲上限 10000，超出丢最旧并告警；</li>
+    <li><strong>退避</strong>：失败按 1s → 60s 指数退避，最多 6 次，仍失败则丢弃该批并打 WARN，不阻塞业务请求；进程退出时尽力发送一次（最多等 3 秒）；</li>
+    <li><strong>策略</strong>：跟随基座下发的回传策略（<code>all / failed_only / off</code>），每 5 分钟拉取一次；本机可用 <code>PRISM_OPEN_LOG_MODE</code> 覆盖；</li>
+    <li><strong>批量约束</strong>：单批 ≤ 200 条、请求体 ≤ 2MB（SDK 每批最多 100 条，天然满足）；</li>
+    <li><strong>多进程</strong>：web 各 worker 与 Celery 各有自己的 shipper 线程，互不影响；engine 不回传，运行错误由它写入事件表，worker 的告警评估再转成 <code>error</code> 日志。</li>
+  </ul>
+
+  <h3>基座侧能看到什么</h3>
+  <ul>
+    <li>「业务日志」：按类型 / 用户 / 模块 / 结果检索，导出 Excel；</li>
+    <li>「错误分组」：相同错误按指纹归并（消息与堆栈归一化），在基座侧标记已处理 / 忽略；</li>
+    <li>「审计时间线」：某个人在基座与各业务系统里的操作、登录合并成一条时间线；</li>
+    <li>「业务系统监控」：心跳在线状态、调用量、失败率，以及异常激增、离线等内置告警。</li>
+  </ul>
+
+  <h2>心跳与健康</h2>
+  <p><code>apps.frp</code> 的 <code>AppConfig.ready()</code> 里启动 SDK 心跳线程（每 60 秒，仅 web 进程启动，Celery 与管理命令不启）。健康探针：engine 最近 10 秒内有心跳，且所有 <code>enabled</code> 的实例不处于 <code>ERROR</code> → <code>ok</code>，否则 <code>degraded</code>。基座「业务系统」列表一分钟内应显示在线与版本号。</p>
+
+  <h2>Webhook 接收端</h2>
+  <pre><code># apps/auth/sso.py
+@api_view(["POST"]) @authentication_classes([]) @permission_classes([AllowAny]) @csrf_exempt
+def prism_webhook(request):                      # 路由 POST /api/v1/sso/webhook/，由 HMAC 签名鉴权
+    try:
+        payload = WebhookVerifier(PrismConfig.load().app_secret).verify(
+            body=request.body,
+            timestamp=request.headers.get("X-Prism-Timestamp", ""),
+            signature=request.headers.get("X-Prism-Signature", ""))
+    except Exception:
+        return JsonResponse({"code": 401, "msgCode": "OPEN.AUTH_FAILED"}, status=401)
+    try:
+        if webhook_is_delivered(payload["delivery"]): return ok({})   # 幂等：同一 delivery 只处理一次
+        event = payload.get("event"); data = payload.get("data") or {}
+        if event == "session.logout":  prism_hooks.on_logout(data.get("sid", ""))
+        elif event == "user.changed":  prism_hooks.on_sync_event(to_sync_event(data))
+        # alert.fired / alert.recovered：基座对 FrpManager 自身的告警，记入系统日志即可
+    except Exception:
+        logger.warning("prism webhook hook failed", exc_info=True)
+    return JsonResponse({"code": 0, "msgCode": "COMMON.SUCCESS"})   # 5 秒内必须应答 2xx</code></pre>
+  <p>签名 = <code>hex(HMAC_SHA256(app_secret, timestamp + "." + 原始请求体))</code>，时间戳容差 300 秒；请求头 <code>X-Prism-Event / X-Prism-Delivery / X-Prism-Timestamp / X-Prism-Signature</code>。</p>
+
+  <h2>管理命令与验收</h2>
+  <table>
+    <thead><tr><th>命令</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>manage.py prism_check</code></td><td>配置 → 换令牌 → 读取系统信息；系统设置“基座接入”页的“测试连接”调用的就是它</td></tr>
+      <tr><td><code>manage.py prism_bind_users --dry-run</code></td><td>按用户名核对本地账号与基座人员的绑定清单，确认后去掉 <code>--dry-run</code> 执行</td></tr>
+      <tr><td><code>manage.py prism_bind_roles --map …</code></td><td>给绑定用户分配本地角色，导入首批管理员 <span class="st st-todo">见下文差异</span></td></tr>
+      <tr><td><code>manage.py prism_full_sync</code></td><td>全量同步可见人员并校准游标</td></tr>
+      <tr><td><code>manage.py prism_test_log</code></td><td>回传一条测试日志，到基座「业务日志」确认</td></tr>
+    </tbody>
+  </table>
+  <h4>接入验收清单</h4>
+  <ol>
+    <li><code>prism_check</code> 全部通过，基座「调用记录」能看到 <code>open.system.me</code>；</li>
+    <li>启动一分钟后基座业务系统列表显示“在线 + 版本”；</li>
+    <li><code>prism_full_sync</code> 后成员页出现影子用户；给首个管理员分配 <code>R_ADMIN</code>；</li>
+    <li><code>prism_test_log</code> 后基座「业务日志」可见；</li>
+    <li>走一遍登录互通：基座「登录会话」出现该会话；在基座踢下线，FrpManager下一次请求即 401；</li>
+    <li>在基座停用某人员，一分钟内成员页该用户变为停用。</li>
+  </ol>
+
+  <h2>基座不可用时的影响</h2>
+  <table>
+    <thead><tr><th>能力</th><th>基座不可达时</th></tr></thead>
+    <tbody>
+      <tr><td>已登录用户继续使用</td><td>正常（会话校验失败放行）</td></tr>
+      <tr><td>新的登录互通</td><td>不可用，回调页提示并引导使用本地账号</td></tr>
+      <tr><td>人员变更同步</td><td>暂停，恢复后按游标补齐</td></tr>
+      <tr><td>日志回传</td><td>缓冲重试，超限丢弃；本地审计完整</td></tr>
+      <tr><td>心跳</td><td>停止，基座侧显示离线并可能触发“离线”告警</td></tr>
+      <tr><td>隧道运行</td><td><strong>完全不受影响</strong>（engine 不依赖基座）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>文档与代码的已知差异</h2>
+  <p>接入时发现基座文档（biz-integration / biz-open-api）与工具包 0.1.0 源码有几处不一致，本设计<strong>以源码为准</strong>，建议反馈给基座维护者：</p>
+  <table>
+    <thead><tr><th>#</th><th>文档说法</th><th>源码实际</th><th>FrpManager 的处理</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td><code>INSTALLED_APPS += "prism_open.django"</code></td><td>应写 <code>"prism_open.django_app"</code>（管理命令在这里注册），<code>prism_open.django</code> 是组件模块</td><td>用 <code>prism_open.django_app</code></td></tr>
+      <tr><td>2</td><td>中间件 <code>PrismLogMiddleware</code> 自动采集操作日志</td><td>0.1.0 的 <code>prism_open/django.py</code> 里<strong>没有</strong>这个类（只有会话校验中间件、错误日志 Handler、Webhook 视图）</td><td>自写审计中间件并显式调用 <code>shipper.operation</code></td></tr>
+      <tr><td>3</td><td><code>prism_bind_roles --file roles.csv</code></td><td>源码用的是 <code>--map '基座名=本地角色,…'</code>，而且 <code>add_arguments</code> 定义了两次，后一个覆盖了前一个，<code>--map</code> 实际没有注册</td><td>首版用成员页分配角色；需要批量导入时先修该命令或在钩子里自行解析</td></tr>
+      <tr><td>4</td><td>授权页预检接口 <code>/api/v1/biz-system/sso/authorize-info/</code></td><td>实现是 <code>GET /api/v1/open/sso/authorize/</code>（基座前端自己用的也是这个）</td><td>前端只依赖 <code>prism-sso</code>，不受影响</td></tr>
+    </tbody>
+  </table>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

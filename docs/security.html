@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安全设计 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>安全设计</h1>
+  <p class="lead">FrpManager 手里有哪些敏感东西、它们怎么被保护，以及几条不可逾越的安全红线。读者：后端实现者与部署运维。</p>
+
+  <h2>资产与威胁模型</h2>
+  <p>FrpManager 是内网自用工具，威胁模型的重点是<strong>防误外泄、防误操作</strong>，不防同机 root（root 本来就能直接读数据目录）。下表是系统持有的全部敏感资产：</p>
+  <table>
+    <thead><tr><th>资产</th><th>为什么敏感</th><th>主要威胁</th><th>保护手段</th></tr></thead>
+    <tbody>
+      <tr><td>配置原件里的 <code>auth.token</code></td><td>拿到即可冒充该 <code>user</code> 连上 frps，抢注或挤掉隧道</td><td>截图外泄、日志与回传泄密、数据库被拖</td><td>密文列 <code>token_enc</code>（AES-256-GCM）、界面打码 + <code>reveal</code> 单独授权、日志脱敏</td></tr>
+      <tr><td>plugin 口令与证书私钥</td><td>plugin（如 socks5）口令泄露 = 私人代理被白嫖；私钥泄露 = TLS 服务被冒充</td><td>同上，另有压缩包附件被随意下载</td><td>口令入密文列；私钥文件 0600；导出 / 下载需 <code>export</code> 权限</td></tr>
+      <tr><td>frpc 管理 API</td><td>能读每条隧道状态、改配置、热重载，等于控制 frpc</td><td>端口被扫、同机其他进程访问</td><td>仅绑定 <code>127.0.0.1</code> + 随机口令 + 端口池 7401–7499</td></tr>
+      <tr><td>frpc 子进程</td><td>直接持有隧道身份，是隧道的执行者</td><td>参数注入、可执行文件被换成恶意程序</td><td>固定参数列表不经 shell；程序必须位于 <code>var/bin/</code> 且先通过 <code>frpc -v</code> 校验</td></tr>
+      <tr><td>用户会话 JWT</td><td>冒充用户做任意操作</td><td>令牌窃取、基座已踢但本地仍可用</td><td>访问 2h / 刷新 7d / 轮换、黑名单、<code>prism_sid</code> 会话校验 + Webhook 即时拉黑</td></tr>
+      <tr><td>基座 app_secret</td><td>可伪造 Webhook、冒名回传日志</td><td>误提交进仓库、误写入日志</td><td>只放环境变量 <code>PRISM_OPEN_APP_SECRET</code>，不入库、不入仓库、不进 <code>fm_setting</code></td></tr>
+      <tr><td>凭证主密钥 <code>master.key</code></td><td>泄露 = 全部密文可解；丢失 = 全部密文不可恢复</td><td>磁盘损坏、备份渠道泄露</td><td>文件 0600、必须离线备份、不进仓库</td></tr>
+      <tr><td>上传内容</td><td>恶意压缩包（zip-slip、压缩炸弹）、伪造的 frpc 程序</td><td>路径穿越写文件、跑起假 frpc</td><td>大小 / 条目 / 压缩比限制、路径校验、<code>frpc -v</code> 校验、程序只允许放 <code>var/bin/</code></td></tr>
+      <tr><td>从 URL 导入</td><td>让服务器代请求内网地址（SSRF）</td><td>探测内网、打云元数据接口</td><td>仅 http/https、拦环回 / 链路本地 / 元数据地址、重定向逐跳校验</td></tr>
+    </tbody>
+  </table>
+
+  <h2>身份认证与会话</h2>
+  <p>登录互通为主、本地账号应急，完整时序见<a href="prism-integration.html">基座接入</a>。本节只讲会话本身怎么被保护：</p>
+  <table>
+    <thead><tr><th>机制</th><th>参数</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>访问令牌</td><td>2 小时</td><td>SimpleJWT，载荷带 <code>prism_sid</code></td></tr>
+      <tr><td>刷新令牌</td><td>7 天，一次性轮换</td><td>每次刷新签发新令牌对，旧刷新令牌立即失效</td></tr>
+      <tr><td>会话校验</td><td>结果缓存 60 秒</td><td>认证类对带 <code>prism_sid</code> 的令牌调用基座 <code>session/check</code>；<code>active=false</code> → 401</td></tr>
+      <tr><td>单点登出（被动通道）</td><td>Redis 黑名单，TTL 24h</td><td>Webhook <code>session.logout</code> 验签后把 sid 写入 <code>frpmgr:prism:revoked:{sid}</code>，全部进程即时生效；没有 Webhook 时靠 60 秒校验兜底</td></tr>
+      <tr><td>登出</td><td>—</td><td>本地 JWT 入黑名单 → 调 SDK 通知基座结束会话（尽力而为）</td></tr>
+      <tr><td>WebSocket 票据</td><td>30 秒、一次性</td><td><code>POST /auth/ws-ticket/</code> 换取，握手时消费</td></tr>
+      <tr><td>本地登录</td><td>图形验证码 + 失败 5 次锁定 15 分钟</td><td>应急入口，可在 系统设置 → 安全 里整个关闭</td></tr>
+      <tr><td>限流</td><td>登录互通回调 30 次 / 分钟</td><td><code>/sso/login/</code>、<code>/auth/login/</code> 等匿名端点按 IP 限流</td></tr>
+    </tbody>
+  </table>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">请求</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>前端请求</b><span>Authorization: Bearer</span></div>
+        <span class="dg-h"><i>每个请求</i></span>
+        <div class="dg-box dg-c-violet"><b>JWT 校验</b><span>签名 · 有效期 · 本地黑名单</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">会话校验</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box"><b>载荷带 prism_sid</b><span>登录互通签发的令牌</span></div>
+        <span class="dg-h"><i>缓存 60s</i></span>
+        <div class="dg-box dg-c-violet"><b>基座 session/check</b><span>active=false → 401</span></div>
+        <span class="dg-h"><i>即时通道</i></span>
+        <div class="dg-box dg-c-amber"><b>Webhook 黑名单</b><span>sid 拉黑 · TTL 24h</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">结果</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>放行</b><span>能做什么由本地角色决定</span></div>
+        <div class="dg-box dg-c-amber"><b>401</b><span>前端单飞刷新，失败回登录页</span></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="callout note"><strong>可用性优先</strong>基座不可达时，会话校验失败放行，本地会话照常有效，不阻塞业务（见基座接入「基座不可用时的影响」）。</div>
+
+  <h2>权限模型</h2>
+  <p>RBAC 权限串，格式 <code>模块:资源:动作</code>，与<a href="api.html">API 接口</a>逐条对应：</p>
+  <pre><code>frp:instance:list view start stop restart reload create update delete
+frp:config:list view reveal edit import export
+frp:tunnel:list view
+frp:node:list view probe update
+frp:monitor:view
+frp:alert:list ack manage
+frp:log:view export
+frp:binary:manage
+frp:member:list manage
+frp:audit:list
+frp:setting:view manage</code></pre>
+  <p>三个内置角色（不可删除，见 <code>fm_role</code>）：</p>
+  <table>
+    <thead><tr><th>角色</th><th>编码</th><th>权限</th></tr></thead>
+    <tbody>
+      <tr><td>系统管理员</td><td><code>R_ADMIN</code></td><td>全部权限串，含成员角色、系统设置、凭证显示</td></tr>
+      <tr><td>运维</td><td><code>R_OPS</code></td><td>除 <code>reveal</code>、<code>config:edit</code>、<code>member:*</code>、<code>setting:manage</code> 之外的全部</td></tr>
+      <tr><td>只读</td><td><code>R_VIEWER</code></td><td>只有 <code>list / view</code></td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><strong>前端隐藏 + 后端强制</strong>：前端按权限裁剪菜单、隐藏按钮只是体验；DRF 权限类按权限串拦截才是边界，两者以同一份权限串为准；</li>
+    <li><strong>超管绕过</strong>：<code>fm_user.is_superuser</code> 直接放行所有权限判断，用于初始化与救急；</li>
+    <li><strong>敏感动作单独授权</strong>：<code>frp:config:reveal</code>（显示凭证明文）是独立权限串，不给运维角色默认下发；</li>
+    <li><strong>单租户</strong>：本系统部署在个人 / 小团队内网，所有登录用户看全部实例，<strong>没有</strong>行级数据权限，也不做多租户隔离。</li>
+  </ul>
+
+  <h2>凭证与敏感数据保护</h2>
+  <p>各类敏感数据的存储形式、展示与流转规则：</p>
+  <table>
+    <thead><tr><th>数据</th><th>存储位置与形式</th><th>界面展示</th><th>日志中</th><th>回传基座</th></tr></thead>
+    <tbody>
+      <tr><td>配置里的 <code>auth.token</code></td><td><code>fm_config_version.token_enc</code> 密文 + 原件文件 0600</td><td>打码，<code>reveal</code> 后可看原文</td><td>打码</td><td>不回传（frpc 运行日志不回传）</td></tr>
+      <tr><td><code>webServer.password</code>（frpc 管理 API 口令）</td><td><code>fm_instance.admin_pass_enc</code> 密文，随机生成</td><td>不展示（只显示端口）</td><td>打码</td><td>不回传</td></tr>
+      <tr><td>frps dashboard 口令</td><td><code>fm_node.dashboard_pass_enc</code> 密文</td><td>打码，节点编辑抽屉可改</td><td>打码</td><td>不回传</td></tr>
+      <tr><td>通知渠道密钥（地址、token 等）</td><td><code>fm_notify_channel.config_enc</code> 整体加密</td><td>打码，仅 <code>alert:manage</code> 可编辑</td><td>打码</td><td>不回传</td></tr>
+      <tr><td><code>PRISM_OPEN_APP_SECRET</code></td><td>环境变量（<code>.env</code>），不入库、不入仓库</td><td>不展示（设置页只显示“已配置”状态）</td><td>不落日志</td><td>仅用于签名，不回传</td></tr>
+      <tr><td>主密钥 <code>master.key</code></td><td><code>var/keys/master.key</code> 文件 0600</td><td>不展示</td><td>不落日志</td><td>不回传</td></tr>
+      <tr><td>证书与私钥附件</td><td><code>var/configs/&lt;id&gt;/v&lt;n&gt;/files/</code>，文件 0600</td><td>配置详情里只显示路径</td><td>不落内容</td><td>不回传；导出需 <code>export</code> 权限</td></tr>
+    </tbody>
+  </table>
+
+  <h3>AES-256-GCM 与主密钥</h3>
+  <ul>
+    <li>算法 AES-256-GCM（<code>cryptography</code> 库）；每次加密生成 12 字节随机 nonce，与密文一起存储，<strong>绝不复用</strong>；</li>
+    <li>AAD 取 <code>表名:列名:id</code>（如 <code>fm_instance:admin_pass_enc:42</code>），密文挪到别的行会解密失败，防调包；</li>
+    <li>密文列统一以 <code>_enc</code> 结尾（见<a href="database.html">数据库设计</a>建表规范）；</li>
+    <li>主密钥为 32 字节随机数，首次启动生成写入 <code>var/keys/master.key</code>（0600）；数据目录整体作为数据卷挂载；</li>
+    <li><strong>必须离线备份</strong>：主密钥丢失没有任何恢复手段，全部 <code>_enc</code> 列的密文作废；</li>
+    <li>轮换流程：生成新密钥 → 管理命令逐表读出旧密文、用新密钥重加密（nonce 重新随机、AAD 不变）→ 抽查可解 → 原子替换 <code>master.key</code> → 销毁旧密钥。<span class="st st-todo">待确认</span> 轮换命令的形态与是否需要自动轮换。</li>
+  </ul>
+
+  <h2>打码与脱敏规则</h2>
+  <p>打码是全链路默认态，显示明文是显式授权的例外：</p>
+  <table>
+    <thead><tr><th>位置</th><th>规则</th></tr></thead>
+    <tbody>
+      <tr><td>界面展示</td><td>键名（大小写不敏感）命中 <code>token / password / secret / key / authorization / cookie / cert / private</code> 任意子串 → 显示 <code>••••••</code> + 末 4 位</td></tr>
+      <tr><td>frpc 日志落盘</td><td>采集管线在写文件 / 写 Redis 环形缓冲之前，对 <code>token=…</code>、<code>password: …</code> 形态做正则打码（见 frp 引擎「日志采集」）</td></tr>
+      <tr><td>回传基座的 <code>params</code></td><td>独立再打一次码（不依赖本地展示层的逻辑），<code>token / password / secret / authorization / cookie</code> 一律 <code>***</code></td></tr>
+      <tr><td>显示明文</td><td>需 <code>frp:config:reveal</code> 权限；每次显示都写操作审计（谁、何时、哪个配置版本）</td></tr>
+      <tr><td>事件表 <code>fm_instance_event</code></td><td><code>message / raw</code> 只存脱敏后的文本，落库前已处理</td></tr>
+      <tr><td>告警文本</td><td>告警标题、详情、通知内容只引用脱敏后的字段，不发原始配置内容</td></tr>
+      <tr><td>解析报错</td><td>只报行列号与原因，不回显出错行内容（里面可能有 token）</td></tr>
+    </tbody>
+  </table>
+  <div class="callout tip"><strong>为什么回传侧单独打码</strong>本地与回传是两条独立管线，任何一条漏了另一条还能兜住；打码逻辑集中在公共模块，不允许业务代码自己拼敏感字段。</div>
+
+  <h2>上传与文件处理</h2>
+  <p>导入向导与程序上传的全部限制（超出即拒绝，返回 <code>FRP.UPLOAD_INVALID</code>）：</p>
+  <table>
+    <thead><tr><th>项</th><th>限制</th><th>防什么</th></tr></thead>
+    <tbody>
+      <tr><td>配置文件大小</td><td>≤ 1 MiB</td><td>超大文件占用解析内存</td></tr>
+      <tr><td>压缩包大小</td><td>≤ 20 MiB</td><td>同上</td></tr>
+      <tr><td>压缩包条目数</td><td>≤ 200 个</td><td>解压循环拖垮磁盘</td></tr>
+      <tr><td>压缩比</td><td>≤ 100（解压后总量 / 压缩包大小）</td><td>zip 炸弹</td></tr>
+      <tr><td>扩展名</td><td>配置：<code>.toml / .ini / .yaml / .yml / .json</code>；压缩包：<code>.zip</code></td><td>伪装成配置的可执行内容</td></tr>
+      <tr><td>解压路径</td><td>zip-slip、绝对路径、<code>..</code>、符号链接一律拒绝，只能落在 <code>var/configs/&lt;id&gt;/v&lt;n&gt;/files/</code> 内</td><td>路径穿越写任意文件</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>上传先落 <code>var/uploads/tmp/</code>，解析完成即删，<strong>不落库</strong>；</li>
+    <li>上传的 frpc 程序只允许写入 <code>var/bin/&lt;binary_id&gt;/</code>，必须先执行 <code>frpc -v</code> 校验通过才能被实例选用，同时记录 SHA-256；</li>
+    <li>数据目录权限：目录 0700、文件 0600（含配置原件、派生配置、私钥）；</li>
+    <li>配置导出（<code>GET /configs/{id}/export/</code>）与日志下载同样经过权限（<code>export</code>），不是“能看就能下”。</li>
+  </ul>
+
+  <h2>从 URL 导入的 SSRF 防护</h2>
+  <p>导入向导支持“从 URL 下载”（服务商给的链接），这个功能让服务器代替用户发请求，必须防 SSRF：</p>
+  <ul>
+    <li>仅允许 <code>http://</code> 与 <code>https://</code>，拒绝其他 scheme；</li>
+    <li>DNS 解析后<strong>逐个 IP</strong> 检查：拒绝环回地址（<code>127.0.0.0/8</code>、<code>::1</code>）、链路本地（<code>169.254.0.0/16</code>、<code>fe80::/10</code>，含云元数据地址 <code>169.254.169.254</code>）、内网网段（<code>10/8</code>、<code>172.16/12</code>、<code>192.168/16</code>）；系统设置里可显式“允许内网地址”，<strong>默认关闭</strong>；</li>
+    <li>重定向 ≤ 3 次，且<strong>每一跳</strong>按新 Host 重新解析、重新校验；</li>
+    <li>连接与读取超时共 10 秒；响应大小上限 1 MiB，流式读取超限即断；</li>
+    <li>请求<strong>不携带任何系统凭证</strong>：不加 Authorization、不带内网 Cookie，纯匿名 GET；</li>
+    <li>被拦截时在导入向导第 2 步明确提示原因，不静默失败。</li>
+  </ul>
+  <div class="callout warn"><strong>注意</strong>“允许内网地址”是为自托管 frps 分发面板准备的后门，打开后元数据地址仍然拒绝；该设置只能由 <code>setting:manage</code> 修改。</div>
+
+  <h2>进程与接口边界</h2>
+  <h3>engine 与 frpc 子进程</h3>
+  <ul>
+    <li>拉起 frpc 只用固定参数列表 <code>[frpc路径, "-c", 配置路径]</code>，<strong>不经 shell</strong>，没有命令注入面；</li>
+    <li>可执行文件限定在 <code>var/bin/</code> 内，engine 启动前检查；</li>
+    <li>传给 frpc 的环境变量只透传白名单（<code>PATH</code>、<code>LANG</code>、<code>HTTPS_PROXY</code> 等），白名单可在设置里调整；</li>
+    <li>拒绝以 root 运行 engine：启动时检测到 <code>euid == 0</code> 直接退出，需显式确认（环境变量声明已知风险）才能继续；</li>
+    <li>engine <strong>不监听任何端口</strong>，只通过 Redis 发布订阅与数据库同其余进程通信。</li>
+  </ul>
+  <h3>内部接口与 Webhook</h3>
+  <ul>
+    <li>frpc 管理 API 仅绑定 <code>127.0.0.1</code> + 随机口令，端口取自 7401–7499 池，不对外暴露（见<a href="frp-engine.html">frp 引擎设计</a>）；</li>
+    <li>Webhook 端点 <code>POST /api/v1/sso/webhook/</code>：<code>csrf_exempt</code> 但靠 <strong>HMAC-SHA256 验签</strong>（密钥即 app_secret）+ 时间戳容差 300 秒 + <code>delivery</code> 键幂等（Redis 24h）+ 5 秒内应答 2xx，见<a href="prism-integration.html">基座接入</a>；</li>
+    <li>健康检查端点 <code>/healthz/</code>、<code>/readyz/</code> 匿名可达，只返回 ok / degraded 与版本号，<strong>不暴露</strong>主机名、实例数、内部地址等信息。</li>
+  </ul>
+
+  <h2>Web 层与传输</h2>
+  <table>
+    <thead><tr><th>项</th><th>做法</th></tr></thead>
+    <tbody>
+      <tr><td>传输</td><td>HTTPS 终止于 Nginx，后端不自己管证书；开启 HSTS</td></tr>
+      <tr><td>CSP</td><td><code>default-src 'self'; frame-ancestors 'none'</code>（后者防点击劫持）</td></tr>
+      <tr><td>响应头</td><td><code>X-Content-Type-Options: nosniff</code>；<code>Referrer-Policy: strict-origin-when-cross-origin</code></td></tr>
+      <tr><td>令牌存放</td><td>存 localStorage。XSS 缓解三件套：Vue 模板默认转义、<strong>禁止对用户内容使用 <code>v-html</code></strong>（配置查看器按纯文本渲染）、CSP 限制脚本来源</td></tr>
+      <tr><td>CSRF</td><td>API 全部走 <code>Authorization: Bearer</code> 头、不依赖 Cookie，天然免疫经典 CSRF；Webhook 端点 <code>csrf_exempt</code>，由验签承担鉴权</td></tr>
+    </tbody>
+  </table>
+  <div class="callout note"><strong>localStorage 的取舍</strong>localStorage 会话在 XSS 面前不如 HttpOnly Cookie，但本系统 API 不依赖 Cookie（利于跨端与经统一入口部署），换来的是必须守住 CSP 与转义纪律——这两条已列入红线清单。</div>
+
+  <h2>审计与留底</h2>
+  <p>以下动作<strong>必须</strong>进入 <code>fm_operation_log</code>（经审计中间件统一记录，业务代码不自己记）：</p>
+  <table>
+    <thead><tr><th>动作类</th><th>例子</th></tr></thead>
+    <tbody>
+      <tr><td>实例控制</td><td>启动、停止、重启、热重载、改叠加项</td></tr>
+      <tr><td>配置变更</td><td>导入新版本、应用版本、回滚、删除配置</td></tr>
+      <tr><td>凭证显示</td><td>每次 <code>reveal</code> 显示明文</td></tr>
+      <tr><td>成员与角色</td><td>分配 / 变更本地角色</td></tr>
+      <tr><td>设置变更</td><td>修改任一系统设置分组</td></tr>
+      <tr><td>删除</td><td>删除实例、配置、程序、规则、渠道、静默</td></tr>
+      <tr><td>登录登出</td><td>另存 <code>fm_login_log</code>，含失败原因码</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><code>fm_operation_log</code> <strong>只追加</strong>：API 只有查询端点（<code>GET /audit/operations/</code> 等），不提供修改与删除；</li>
+    <li>操作 / 登录日志保留 <strong>180 天</strong>，到期由每日清理任务删除（不得缩短到基座回传保留期之下）；</li>
+    <li>与基座回传的关系：本地审计表是<strong>完整记录</strong>，基座侧在不可达期间可能缺数，以本地为准（见<a href="prism-integration.html">基座接入</a>「日志回传」）。</li>
+  </ul>
+
+  <h2>安全红线清单</h2>
+  <div class="callout warn"><strong>红线</strong>以下条目没有例外、没有“临时绕过”。任何 PR 触碰红线直接打回；运维操作触碰红线先回滚再讨论。</div>
+  <table>
+    <thead><tr><th>#</th><th>红线</th><th>违反后果</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>不在日志、文档、原型、issue 里放真实凭证；主机名一律 <code>example.com</code> 化</td><td>凭证永久留在 git 历史与截图里</td></tr>
+      <tr><td>2</td><td>不经 shell 执行 frpc 或任何子进程</td><td>命令注入</td></tr>
+      <tr><td>3</td><td>不把 frpc 管理 API 或后端绑定到 <code>0.0.0.0</code></td><td>管理面暴露到网络</td></tr>
+      <tr><td>4</td><td>不关闭 TLS 校验（探测、程序下载、基座请求）</td><td>中间人可替换程序与配置</td></tr>
+      <tr><td>5</td><td>不把真实配置文件、<code>.env</code> 提交到仓库</td><td><code>auth.token</code>、app_secret 入库</td></tr>
+      <tr><td>6</td><td>不用 root 跑 engine</td><td>frpc 子进程继承 root，越权放大</td></tr>
+      <tr><td>7</td><td>部署当天先离线备份 <code>master.key</code> —— 丢了主密钥无法恢复</td><td>全部密文（token、口令）作废，只能逐实例重新导入</td></tr>
+    </tbody>
+  </table>
+  <p>相关阅读：<a href="overview.html">项目概览</a>（设计决策 D6 / D7）、<a href="architecture.html">总体架构</a>（数据目录布局）、<a href="database.html">数据库设计</a>（<code>_enc</code> 列与 Redis 键）、<a href="frontend.html">前端设计</a>（令牌存放与打码展示）、<a href="deployment.html">部署方案</a>（HTTPS 与权限落盘）。</p>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

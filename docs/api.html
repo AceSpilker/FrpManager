@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API 接口 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>API 接口</h1>
+  <p class="lead">FrpManager 对前端的全部 HTTP 接口与 WebSocket 通道：统一约定、按资源分组的端点表、错误码与关键请求 / 响应示例。</p>
+
+  <h2>通用约定</h2>
+  <table>
+    <thead><tr><th>项</th><th>约定</th></tr></thead>
+    <tbody>
+      <tr><td>前缀</td><td><code>/api/v1/</code>；WebSocket 在 <code>/api/ws/</code>（与 HTTP 同端口，ASGI）</td></tr>
+      <tr><td>认证</td><td><code>Authorization: Bearer &lt;accessToken&gt;</code>；SimpleJWT，访问 2 小时、刷新 7 天、轮换；载荷含 <code>prism_sid</code></td></tr>
+      <tr><td>响应体</td><td><code>{"code": 0, "msgCode": "COMMON.SUCCESS", "data": …}</code>；前端以 <code>code === 0</code> 判定成功，文案按 <code>msgCode</code> 取</td></tr>
+      <tr><td>分页</td><td><code>?page=&amp;page_size=</code>，默认 20、最大 100；<code>data = {list, total, page, page_size}</code></td></tr>
+      <tr><td>参数校验</td><td>HTTP 200 + <code>code=422</code>、<code>msgCode=SYS.PARAM_INVALID</code>，<code>data.errors=[{field, msgCode}]</code></td></tr>
+      <tr><td>链路</td><td>请求头 <code>X-Trace-Id</code>（16 位十六进制）贯穿应用日志、审计日志与基座回传</td></tr>
+      <tr><td>写操作</td><td>全部经过审计中间件：本地落 <code>fm_operation_log</code> 并回传基座；需要权限串 <code>模块:资源:动作</code></td></tr>
+      <tr><td>时间</td><td><code>YYYY-MM-DD HH:mm:ss</code>（本地时区，默认东八区）</td></tr>
+      <tr><td>字段命名</td><td>登录类接口沿用基座前端习惯用 camelCase（<code>token / refreshToken / userName</code>），业务接口用 snake_case</td></tr>
+    </tbody>
+  </table>
+
+  <h2>权限串</h2>
+  <pre><code>frp:instance:list view start stop restart reload create update delete
+frp:config:list view reveal edit import export
+frp:tunnel:list view
+frp:node:list view probe update
+frp:monitor:view
+frp:alert:list ack manage
+frp:log:view export
+frp:binary:manage
+frp:member:list manage
+frp:audit:list
+frp:setting:view manage</code></pre>
+  <p><code>R_ADMIN</code> 拥有全部；<code>R_OPS</code> 拥有除 <code>reveal</code>、<code>config:edit</code>、<code>member:*</code>、<code>setting:manage</code> 之外的全部；<code>R_VIEWER</code> 只有 <code>list / view</code>。超级管理员绕过权限判断。</p>
+
+  <h2>认证与会话</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>GET</td><td><code>/auth/captcha/</code></td><td>匿名</td><td>图形验证码 <code>{key, image}</code>（本地登录用）</td></tr>
+      <tr><td>POST</td><td><code>/auth/login/</code></td><td>匿名（限流 + 锁定）</td><td>本地账号登录 <code>{userName, password, captchaKey, captchaCode}</code> → <code>{token, refreshToken}</code></td></tr>
+      <tr><td>POST</td><td><code>/sso/login/</code></td><td>匿名（限流）</td><td>登录互通 <code>{ticket}</code> → <code>{token, refreshToken, sid, user, viaPrism: true}</code>，见<a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td>POST</td><td><code>/auth/refresh/</code></td><td>刷新令牌</td><td><code>{refreshToken}</code> → 新令牌对（同样校验 <code>prism_sid</code>）</td></tr>
+      <tr><td>POST</td><td><code>/auth/logout/</code></td><td>登录</td><td>令牌入黑名单；通知基座结束会话</td></tr>
+      <tr><td>GET</td><td><code>/auth/userinfo/</code></td><td>登录</td><td>用户、角色、权限串、是否经基座登录</td></tr>
+      <tr><td>GET</td><td><code>/auth/menus/</code></td><td>登录</td><td>按权限裁剪后的菜单树（前端静态路由，后端只做裁剪）</td></tr>
+      <tr><td>POST</td><td><code>/auth/ws-ticket/</code></td><td>登录</td><td>换一次性 WebSocket 票据（30 秒）</td></tr>
+      <tr><td>POST</td><td><code>/sso/webhook/</code></td><td>HMAC 签名</td><td>基座事件推送接收端，5 秒内应答</td></tr>
+    </tbody>
+  </table>
+
+  <h2>实例</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>GET</td><td><code>/instances/</code></td><td>list</td><td>筛选：<code>keyword / state / node_id / run_mode / tag</code>；每行附运行时快照</td></tr>
+      <tr><td>POST</td><td><code>/instances/</code></td><td>create</td><td>由配置版本创建实例 <code>{name, config_version_id, binary_id, run_mode, enabled, tags}</code></td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/</code></td><td>view</td><td>详情（含运行时快照、隧道统计、最近事件）</td></tr>
+      <tr><td>PATCH</td><td><code>/instances/{id}/</code></td><td>update</td><td>名称、标签、备注、<code>run_mode</code>、<code>binary_id</code>、<code>config_version_id</code>、叠加项 <code>overlay</code></td></tr>
+      <tr><td>DELETE</td><td><code>/instances/{id}/</code></td><td>delete</td><td>运行中不可删（先停止）；逻辑删除，配置保留</td></tr>
+      <tr><td>POST</td><td><code>/instances/{id}/start/</code></td><td>start</td><td>置 <code>enabled=true</code> 并唤醒 engine；立即返回 <code>{accepted: true}</code>，结果靠状态推送</td></tr>
+      <tr><td>POST</td><td><code>/instances/{id}/stop/</code></td><td>stop</td><td>置 <code>enabled=false</code></td></tr>
+      <tr><td>POST</td><td><code>/instances/{id}/restart/</code></td><td>restart</td><td>保持 <code>enabled</code>，清零退避后重启</td></tr>
+      <tr><td>POST</td><td><code>/instances/{id}/reload/</code></td><td>reload</td><td>热重载（仅增强模式；公共段有变化返回 <code>FRP.RELOAD_NEED_RESTART</code>）</td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/status/</code></td><td>view</td><td>运行时快照：状态、登录、PID、资源、各隧道状态</td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/events/</code></td><td>view</td><td>事件流，筛选 <code>kind / level / since</code></td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/logs/</code></td><td><code>frp:log:view</code></td><td>日志行，筛选 <code>level / keyword / since / before</code>；<code>export=1</code> 下载</td></tr>
+    </tbody>
+  </table>
+
+  <h2>配置</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>POST</td><td><code>/configs/parse/</code></td><td>import</td><td>向导第 1 → 2 步：multipart 文件 / <code>{content}</code> / <code>{url}</code> → 解析结果 + 预检清单。临时文件解析完即删，<strong>不落库</strong></td></tr>
+      <tr><td>POST</td><td><code>/configs/</code></td><td>import</td><td>向导第 3 步确认：<code>{name, files, binary_id, run_mode, enabled, start_now, overlay}</code> → 创建配置家族 + 版本（+ 实例），可选立即启动</td></tr>
+      <tr><td>GET</td><td><code>/configs/</code></td><td>list</td><td>筛选：<code>keyword / format / status / node_id</code></td></tr>
+      <tr><td>POST</td><td><code>/configs/{id}/versions/</code></td><td>import</td><td>导入新版本（同解析 + 预检），返回与当前版本的差异摘要</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/</code></td><td>view</td><td>家族详情 + 版本列表</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/raw/</code></td><td>view</td><td>原件文本（敏感值打码）；<code>?reveal=1</code> 需 <code>reveal</code> 权限并写审计</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/derived/</code></td><td>view</td><td>派生配置文本与差异（只含 <code>[webServer]</code>、<code>[log]</code> 等本地键的变更）</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/verify/</code></td><td>view</td><td>用指定程序执行 <code>frpc verify</code> 与不变量校验，返回结果</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/diff/</code></td><td>view</td><td>任意两个版本差异：<code>?from=&amp;to=</code>（默认上一版 → 当前版）</td></tr>
+      <tr><td>POST</td><td><code>/configs/{id}/apply/</code></td><td>edit</td><td>把某版本应用到实例：<code>{version_id, instance_id, strategy: "reload" | "restart"}</code>；回滚即把旧版本 apply</td></tr>
+      <tr><td>GET</td><td><code>/configs/{id}/export/</code></td><td>export</td><td>下载原件（附件打包为 zip）</td></tr>
+      <tr><td>DELETE</td><td><code>/configs/{id}/</code></td><td>edit</td><td>被实例引用时不可删</td></tr>
+    </tbody>
+  </table>
+
+  <h2>隧道 / 节点 / 程序</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>GET</td><td><code>/tunnels/</code></td><td>list</td><td>筛选：<code>keyword / type / status / instance_id / node_id</code></td></tr>
+      <tr><td>GET</td><td><code>/tunnels/{id}/</code></td><td>view</td><td>详情：字段、探测结果、最近相关日志</td></tr>
+      <tr><td>POST</td><td><code>/tunnels/{id}/probe/</code></td><td><code>frp:node:probe</code></td><td>立即探测本地服务与公网入口</td></tr>
+      <tr><td>GET</td><td><code>/nodes/</code></td><td>list</td><td>节点列表 + 最新延迟与状态</td></tr>
+      <tr><td>GET</td><td><code>/nodes/{id}/</code></td><td>view</td><td>详情：实例、隧道、地理信息</td></tr>
+      <tr><td>POST</td><td><code>/nodes/{id}/probe/</code></td><td>probe</td><td>立即探测</td></tr>
+      <tr><td>PATCH</td><td><code>/nodes/{id}/</code></td><td>update</td><td>名称、服务商、备注、到期日、自建 dashboard 信息</td></tr>
+      <tr><td>GET</td><td><code>/binaries/</code></td><td><code>frp:binary:manage</code></td><td>程序列表</td></tr>
+      <tr><td>POST</td><td><code>/binaries/upload/</code></td><td>manage</td><td>上传程序（压缩包或单个可执行文件）</td></tr>
+      <tr><td>POST</td><td><code>/binaries/download/</code></td><td>manage</td><td><code>{version, mirror}</code> → 后台任务 id，进度经 WebSocket 推送</td></tr>
+      <tr><td>POST</td><td><code>/binaries/{id}/verify/</code></td><td>manage</td><td>重新计算哈希并执行 <code>frpc -v</code></td></tr>
+      <tr><td>POST</td><td><code>/binaries/{id}/set-default/</code></td><td>manage</td><td>设为默认</td></tr>
+      <tr><td>DELETE</td><td><code>/binaries/{id}/</code></td><td>manage</td><td>被实例使用时不可删</td></tr>
+    </tbody>
+  </table>
+
+  <h2>监控 / 告警 / 日志</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>GET</td><td><code>/monitor/overview/</code></td><td>monitor:view</td><td>仪表盘用的汇总：计数、可用性、近期告警、事件</td></tr>
+      <tr><td>GET</td><td><code>/monitor/series/</code></td><td>monitor:view</td><td><code>?target_type=&amp;target_id=&amp;metric=&amp;range=1h|6h|24h|7d|30d</code>；短范围读 Redis 原始值，长范围读聚合表，自动降采样</td></tr>
+      <tr><td>GET</td><td><code>/monitor/availability/</code></td><td>monitor:view</td><td>热力图数据：每条隧道 × 时间桶的可用率</td></tr>
+      <tr><td>GET</td><td><code>/monitor/topology/</code></td><td>monitor:view</td><td>链路拓扑：本地服务、实例、节点、公网入口四列及连接关系</td></tr>
+      <tr><td>GET</td><td><code>/alerts/events/</code></td><td>alert:list</td><td>筛选：<code>severity / state / target_type / target_id / since</code></td></tr>
+      <tr><td>POST</td><td><code>/alerts/events/{id}/ack/</code></td><td>alert:ack</td><td><code>{note}</code>：未处理 → 已确认</td></tr>
+      <tr><td>POST</td><td><code>/alerts/events/{id}/resolve/</code></td><td>alert:ack</td><td>手动标记已恢复</td></tr>
+      <tr><td>GET / POST / PATCH / DELETE</td><td><code>/alerts/rules/</code>（<code>/{id}/</code>）</td><td>alert:manage</td><td>规则维护；内置规则不可删除、可停用</td></tr>
+      <tr><td>GET / POST / PATCH / DELETE</td><td><code>/alerts/channels/</code>（<code>/{id}/</code>）</td><td>alert:manage</td><td>通知渠道</td></tr>
+      <tr><td>POST</td><td><code>/alerts/channels/{id}/test/</code></td><td>alert:manage</td><td>发送测试消息</td></tr>
+      <tr><td>GET / POST / DELETE</td><td><code>/alerts/silences/</code>（<code>/{id}/</code>）</td><td>alert:ack</td><td>静默规则；DELETE 即提前结束</td></tr>
+      <tr><td>GET</td><td><code>/logs/frpc/</code></td><td>log:view</td><td>跨实例查询 frpc 日志；<code>export=1</code> 下载</td></tr>
+      <tr><td>GET</td><td><code>/logs/system/</code></td><td>log:view</td><td>FrpManager 自身应用日志（只读 <code>logs/app.log</code>）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>成员 / 审计 / 设置 / 基座</h2>
+  <table>
+    <thead><tr><th>方法</th><th>路径</th><th>权限</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>GET</td><td><code>/members/</code></td><td>member:list</td><td>影子用户列表，筛选 <code>keyword / role / status</code></td></tr>
+      <tr><td>POST</td><td><code>/members/{id}/roles/</code></td><td>member:manage</td><td><code>{role_ids: []}</code>：覆盖式分配本地角色</td></tr>
+      <tr><td>GET / POST / PATCH / DELETE</td><td><code>/roles/</code>（<code>/{id}/</code>）</td><td>member:manage</td><td>角色与权限串；内置角色不可删</td></tr>
+      <tr><td>POST</td><td><code>/members/sync/</code></td><td>member:manage</td><td>立即执行一次全量同步（对应 <code>prism_full_sync</code>）</td></tr>
+      <tr><td>GET</td><td><code>/audit/operations/</code></td><td>audit:list</td><td>筛选：<code>username / module / action / ok / since</code></td></tr>
+      <tr><td>GET</td><td><code>/audit/operations/{id}/</code></td><td>audit:list</td><td>单条详情（参数已打码）</td></tr>
+      <tr><td>GET</td><td><code>/audit/logins/</code></td><td>audit:list</td><td>登录日志</td></tr>
+      <tr><td>GET / PATCH</td><td><code>/settings/</code></td><td>setting:view / manage</td><td>参数按分组返回；PATCH 需带分组</td></tr>
+      <tr><td>GET</td><td><code>/settings/jobs/</code></td><td>setting:view</td><td>周期任务及最近执行</td></tr>
+      <tr><td>GET</td><td><code>/prism/status/</code></td><td>setting:view</td><td>基座接入状态：连接、心跳、登录互通、回传策略、回传统计、最近同步</td></tr>
+      <tr><td>POST</td><td><code>/prism/check/</code></td><td>setting:manage</td><td>执行 <code>prism_check</code>，返回分步结果</td></tr>
+      <tr><td>POST</td><td><code>/prism/test-log/</code></td><td>setting:manage</td><td>回传一条测试日志</td></tr>
+      <tr><td>GET</td><td><code>/healthz/</code> · <code>/readyz/</code></td><td>匿名</td><td>存活 / 就绪（就绪检查数据库、Redis、engine 心跳）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>WebSocket</h2>
+  <p>连接 <code>/api/ws/notify/?ticket=xxx</code>（一次性票据，30 秒有效），心跳 30 秒，服务端可下发 <code>kick</code> 强制下线。消息统一为 <code>{"type": …, "payload": …, "ts": …}</code>。</p>
+  <table>
+    <thead><tr><th>type</th><th>方向</th><th>payload</th></tr></thead>
+    <tbody>
+      <tr><td><code>instance.state</code></td><td>服务 → 客户端</td><td>实例状态与登录状态变更 <code>{id, state, login_state, pid, ts}</code></td></tr>
+      <tr><td><code>tunnel.status</code></td><td>服务 → 客户端</td><td>隧道状态批量变更 <code>{instance_id, items: [{id, status, err}]}</code></td></tr>
+      <tr><td><code>log.line</code></td><td>服务 → 客户端</td><td>订阅某实例后推送的日志行 <code>{instance_id, line}</code></td></tr>
+      <tr><td><code>alert.fired / alert.resolved</code></td><td>服务 → 客户端</td><td>新告警 / 恢复通知（铃铛）</td></tr>
+      <tr><td><code>binary.progress</code></td><td>服务 → 客户端</td><td>程序下载进度</td></tr>
+      <tr><td><code>sub / unsub</code></td><td>客户端 → 服务</td><td>订阅 / 取消订阅实例日志 <code>{instance_id}</code></td></tr>
+      <tr><td><code>ping / pong</code></td><td>双向</td><td>心跳</td></tr>
+      <tr><td><code>kick</code></td><td>服务 → 客户端</td><td>会话已结束，前端清理并回登录页</td></tr>
+    </tbody>
+  </table>
+
+  <h2>错误码</h2>
+  <table>
+    <thead><tr><th>msgCode</th><th>HTTP / code</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>COMMON.SUCCESS</code></td><td>200 / 0</td><td>成功</td></tr>
+      <tr><td><code>COMMON.NOT_FOUND</code></td><td>404</td><td>对象不存在</td></tr>
+      <tr><td><code>COMMON.RATE_LIMITED</code></td><td>429</td><td>请求过于频繁</td></tr>
+      <tr><td><code>AUTH.TOKEN_EXPIRED</code></td><td>401</td><td>令牌无效或过期（含会话被基座结束）</td></tr>
+      <tr><td><code>AUTH.NO_PERMISSION</code></td><td>403</td><td>缺少权限串</td></tr>
+      <tr><td><code>AUTH.SSO_*</code></td><td>401 / 403 / 503</td><td>登录互通各失败原因，见<a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td><code>SYS.PARAM_INVALID</code></td><td>200 / 422</td><td>参数校验失败</td></tr>
+      <tr><td><code>FRP.CONFIG_PARSE_FAILED</code></td><td>200 / 4101</td><td>配置语法错误（<code>data</code> 带行列号，不回显内容）</td></tr>
+      <tr><td><code>FRP.CONFIG_INVALID</code></td><td>200 / 4102</td><td>配置校验不通过（缺必填字段、<code>frpc verify</code> 失败）</td></tr>
+      <tr><td><code>FRP.INVARIANT_BROKEN</code></td><td>200 / 4103</td><td>不变量校验失败，拒绝启动（程序缺陷，同时告警）</td></tr>
+      <tr><td><code>FRP.TUNNEL_CONFLICT</code></td><td>200 / 4104</td><td>隧道冲突，需用户确认（<code>data.force=true</code> 可继续）</td></tr>
+      <tr><td><code>FRP.BINARY_NOT_FOUND</code></td><td>200 / 4105</td><td>没有可用的 frpc 程序</td></tr>
+      <tr><td><code>FRP.BINARY_IN_USE</code></td><td>200 / 4106</td><td>程序正被实例使用，不能删除</td></tr>
+      <tr><td><code>FRP.ENGINE_OFFLINE</code></td><td>200 / 4107</td><td>engine 守护进程离线，启停指令已记录但不会立即执行</td></tr>
+      <tr><td><code>FRP.INSTANCE_RUNNING</code></td><td>200 / 4108</td><td>实例运行中，不能执行该操作（如删除）</td></tr>
+      <tr><td><code>FRP.RELOAD_NEED_RESTART</code></td><td>200 / 4109</td><td>公共段有变化，热重载不可用，需重启</td></tr>
+      <tr><td><code>FRP.UPLOAD_INVALID</code></td><td>200 / 4110</td><td>上传内容不合法（类型、大小、压缩包结构）</td></tr>
+      <tr><td><code>PRISM.UNAVAILABLE</code></td><td>503</td><td>基座不可达</td></tr>
+    </tbody>
+  </table>
+
+  <h2>关键示例</h2>
+  <h3>配置解析 + 预检</h3>
+  <pre><code>POST /api/v1/configs/parse/        (multipart: file=frpc.toml, binary_id=1)
+
+{"code": 0, "msgCode": "COMMON.SUCCESS", "data": {
+  "format": "toml", "sha256": "9f3a…", "size": 812,
+  "common": {"serverAddr": "node-a.example.com", "serverPort": 7000, "user": "fm_demo",
+             "authMethod": "token", "hasToken": true, "tls": true, "protocol": "tcp"},
+  "tunnels": [
+    {"kind": "proxy", "name": "nas-web",  "full_name": "fm_demo.nas-web",  "type": "http",
+     "local": "127.0.0.1:5000", "remote": "https://nas.example.com"},
+    {"kind": "proxy", "name": "nas-ssh",  "full_name": "fm_demo.nas-ssh",  "type": "tcp",
+     "local": "127.0.0.1:22", "remote": "node-a.example.com:6022"}
+  ],
+  "identity_names": ["fm_demo.nas-web", "fm_demo.nas-ssh"],      // 原名保证：逐字符一致
+  "checks": [
+    {"key": "format",    "level": "pass", "msg": "格式识别：TOML（新版字段命名）"},
+    {"key": "syntax",    "level": "pass", "msg": "语法解析通过"},
+    {"key": "identity",  "level": "pass", "msg": "隧道名称 2 个，导入前后逐字符一致"},
+    {"key": "verify",    "level": "pass", "msg": "frpc verify 通过（v0.72.1）"},
+    {"key": "conflict",  "level": "warn", "msg": "nas-web 与实例 home-nas 在同一节点存在同名隧道"},
+    {"key": "node",      "level": "pass", "msg": "节点可达，延迟 12ms"},
+    {"key": "local",     "level": "info", "msg": "127.0.0.1:5000 当前未监听"}
+  ]}}</code></pre>
+
+  <h3>启动实例</h3>
+  <pre><code>POST /api/v1/instances/1/start/
+
+{"code": 0, "msgCode": "COMMON.SUCCESS", "data": {"accepted": true, "state": "STARTING"}}
+
+// 结果经 WebSocket 推送
+{"type": "instance.state", "payload": {"id": 1, "state": "RUNNING", "login_state": "LOGGED_IN", "pid": 48213}, "ts": 1765852201}</code></pre>
+
+  <h3>启动被拒（engine 离线）</h3>
+  <pre><code>{"code": 4107, "msgCode": "FRP.ENGINE_OFFLINE",
+ "data": {"detail": "期望状态已记录，engine 上线后将自动启动"}}</code></pre>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

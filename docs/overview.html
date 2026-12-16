@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目概览与设计决策 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>项目概览与设计决策</h1>
+  <p class="lead">FrpManager 是什么、为什么自己做、和参考项目 podux 的差别在哪，以及贯穿全系统的十条设计决策。建议作为第一篇阅读。</p>
+
+  <h2>项目定位</h2>
+  <p><strong>FrpManager</strong> 是一个 <strong>frpc 集中管理与监控平台</strong>：把多个 frp 客户端配置文件（自写的、或者从 frp 服务商处购买得到的）导入进来，由平台代为启动、守护这些 frpc 进程，并对进程、隧道、服务端节点做持续监控与告警。</p>
+  <p>一句话概括它的使用方式：<strong>把配置文件原样交进来 → 点一下启动 → 任何一条隧道掉线都能第一时间知道是哪一层出了问题</strong>。</p>
+
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">输入</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>自建 frps 配置</b><span>frpc.toml 自己写</span></div>
+        <div class="dg-box dg-c-blue"><b>购买的服务</b><span>服务商下发的配置文件</span></div>
+        <div class="dg-box dg-c-blue"><b>旧版配置</b><span>frpc.ini / yaml / json</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-violet">FrpManager</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>导入与预检</b><span>不改名 · 不改语义</span></div>
+          <span class="dg-h"><i>交给</i></span>
+          <div class="dg-box dg-c-violet"><b>进程守护</b><span>每个配置一个 frpc</span></div>
+          <span class="dg-h"><i>观测</i></span>
+          <div class="dg-box dg-c-violet"><b>监控告警</b><span>进程 · 隧道 · 节点</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">输出</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-green"><b>稳定在线的隧道</b><span>掉线自恢复</span></div>
+        <div class="dg-box dg-c-green"><b>可定位的故障</b><span>哪一层、什么原因</span></div>
+        <div class="dg-box dg-c-green"><b>可追溯的操作</b><span>审计 · 回传基座</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h3>适用场景</h3>
+  <table>
+    <thead><tr><th>场景</th><th>痛点</th><th>FrpManager 的应对</th></tr></thead>
+    <tbody>
+      <tr><td>同时使用多家 frp 服务商</td><td>每家一个配置文件、一个进程，手工用 nohup / screen 起停，容易漏</td><td>全部导入为“实例”，统一启停、开机自启、掉线自恢复</td></tr>
+      <tr><td>家里 NAS / 树莓派对外暴露服务</td><td>隧道挂了不知道，往往是人在外面访问不了才发现</td><td>四层监控 + 告警推送（隧道离线、节点不可达、本地服务未监听都能分开报）</td></tr>
+      <tr><td>自建 frps 的小团队</td><td>谁改了配置、谁重启了隧道没有记录</td><td>配置版本化、差异对比、操作审计；自建 frps 还能采到流量</td></tr>
+      <tr><td>服务商要求的 frpc 版本不一</td><td>有的只认旧版 INI 配置或定制客户端</td><td>多个 frpc 程序并存，按实例指定；支持上传服务商定制版</td></tr>
+    </tbody>
+  </table>
+
+  <h2>背景：参考项目 podux 的问题</h2>
+  <p>设计前完整阅读了开源项目 podux（<code>github.com/luckjiawei/podux</code>，Go + PocketBase + React）。它的产品方向很值得借鉴，但有一条实现路径直接导致了“购买的 frp 服务识别失败”。</p>
+
+  <h3>根因：启动时给隧道名追加了随机后缀</h3>
+  <p>podux 没有把配置文件交给 frpc 运行，而是把 frp 的 Go 库嵌进自己的进程，在启动时用数据库记录在内存里生成代理配置。为了保证代理名在共享 frps 上全局唯一、并给状态监控一个稳定的查找键，它改写了代理名（<code>internal/application/tunnel/frp/provider.go</code>）：</p>
+  <pre><code>// podux: provider.go:164-169
+if proxyMap.ProxyType == "http" || proxyMap.ProxyType == "https" {
+    delete(proxyData, "remotePort")
+}
+proxyData["type"] = proxyMap.ProxyType
+proxyData["name"] = proxyMap.Name + "-" + proxyMap.Id   // ← 这里改了名字
+
+// podux: provider.go:354，监控端用同样的规则拼回去
+baseName := proxy.Name + "-" + proxy.Id</code></pre>
+  <p>界面里显示的名字没变，但发给 frps 的名字变成了 <code>原名-15位记录ID</code>。frp 服务商的 frps 只认在它那里登记过的隧道名，收到一个不认识的名字就会拒绝启动 —— 这就是“识别失败”。</p>
+
+  <div class="callout warn"><strong>结论</strong>隧道名不是 FrpManager 的内部数据，而是<strong>客户端与服务商之间的契约</strong>。<code>user</code>、<code>auth.token</code>、每个代理的 <code>name</code> 这些字段，平台没有任何理由改写。</div>
+
+  <h3>其它限制</h3>
+  <ul>
+    <li>只支持 <code>tcp / udp / http / https</code> 四种代理，<code>stcp / xtcp / sudp / tcpmux</code> 与 <code>[[visitors]]</code> 不支持（导入时直接拒绝 visitors）；</li>
+    <li>只接受 TOML 文本和 <code>frp://</code> 分享链接，不支持 INI / YAML / JSON，也不支持带证书的压缩包；</li>
+    <li>只内嵌一个 frp 版本，无法适配服务商要求的特定版本或定制客户端；</li>
+    <li>监控只对 frps 地址做 TCP 连通性探测，没有告警规则和通知；流量指标只有读取代码、没有任何写入；</li>
+    <li>没有接入统一账号体系：自带一套邮箱密码登录。</li>
+  </ul>
+
+  <h2>设计目标与非目标</h2>
+  <table>
+    <thead><tr><th>编号</th><th>目标 / 非目标</th><th>衡量方式</th></tr></thead>
+    <tbody>
+      <tr><td>G1</td><td><strong>隧道身份零改写</strong>：导入、存储、运行、重载全过程中，<code>user</code> 与代理 <code>name</code> 逐字符不变</td><td>启动前不变量校验 + 运行后与 frpc 实际加载的配置比对，见 <a href="frp-engine.html">frp 引擎设计</a></td></tr>
+      <tr><td>G2</td><td><strong>导入即运行</strong>：一份配置文件导入后 3 次点击内进入运行状态</td><td>导入向导 4 步，默认值可直接下一步</td></tr>
+      <tr><td>G3</td><td><strong>故障可定位到层</strong>：进程、登录、隧道、本地服务、服务端节点、公网入口，任何一层出问题都能单独指出</td><td>监控模型分六层，告警规则按层划分</td></tr>
+      <tr><td>G4</td><td><strong>兼容真实世界</strong>：多格式配置、多版本 frpc、服务商定制客户端</td><td>支持 4 种格式；frpc 程序多版本并存、可上传</td></tr>
+      <tr><td>G5</td><td><strong>账号与审计归基座</strong>：登录走 Prism 登录互通，操作 / 登录 / 异常日志回传基座</td><td>见 <a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td class="muted">N1</td><td>不做 frps 服务端的管理（frps 的配置、dashboard 本身不在范围内）</td><td>—</td></tr>
+      <tr><td class="muted">N2</td><td>不替代服务商面板：购买服务的流量配额、隧道登记仍在服务商处完成</td><td>—</td></tr>
+      <tr><td class="muted">N3</td><td>第一版只管理 FrpManager 所在主机上的 frpc；多主机执行节点留作后续扩展</td><td>数据模型预留 <code>runner</code> 字段</td></tr>
+    </tbody>
+  </table>
+
+  <h2>核心设计决策</h2>
+
+  <h3>D1 · 隧道身份不变量</h3>
+  <p>“<code>user</code> + 代理 <code>name</code> + <code>auth</code> + <code>serverAddr/serverPort</code> + 代理的全部参数”构成隧道身份。系统在任何路径上都不写这些字段；唯一性由 <code>(实例, 隧道名)</code> 这个内部键保证，不需要靠改名来去重。重复导入同名隧道时只在预检里<strong>提示冲突</strong>，由用户决定。</p>
+
+  <h3>D2 · 运行真实的 frpc 子进程</h3>
+  <p>每个实例就是一个 <code>frpc -c &lt;配置文件&gt;</code> 子进程，而不是把 frp 库嵌进平台。好处是：frp 支持的全部代理类型、visitor、plugin、证书引用都天然可用；不同实例可以用不同版本的 frpc；一个 frpc 崩溃不影响平台，也不影响其它实例。</p>
+
+  <h3>D3 · 原件只读 + 派生配置 + 叠加白名单</h3>
+  <p>用户导入的文件作为<strong>原件</strong>逐字节保存、永不修改。需要平台增强能力（读取 frpc 管理 API）时，另外生成一份<strong>派生配置</strong>：原件 + 一小组只影响 frpc 本地行为的键（管理接口地址端口、日志输出），并且用白名单锁死。派生前后的“服务端可见投影”必须完全相等，否则拒绝启动。</p>
+
+  <h3>D4 · 控制面、执行面、观测面分离</h3>
+  <p>Django 只负责 API、权限、审计（控制面），绝不直接拉起进程；一个独立的 <strong>frp-engine 守护进程</strong>独占所有 frpc 子进程（执行面），按数据库里的“期望状态”自动对齐；采集、聚合、告警评估放在 Celery 与 engine 的采集线程里（观测面）。这样 Web 进程重启、多 worker 部署都不会影响隧道。</p>
+
+  <h3>D5 · 一份配置文件 = 一个实例</h3>
+  <p>不拆分、不合并配置。服务商给的文件里有什么隧道，实例里就有什么隧道，和用户手工运行 <code>frpc -c</code> 的结果一致，便于对照排查。</p>
+
+  <h3>D6 · 账号归基座，角色归本地</h3>
+  <p>登录互通、人员、访问授权全部由 Prism 基座负责（“谁能进这个系统”）。FrpManager 本地只保留只读的影子用户和自己的角色绑定（“进来以后能做什么”）。保留本地账号登录作为基座不可用时的应急入口。</p>
+
+  <h3>D7 · 日志分三类、分两处</h3>
+  <p>frpc 的运行日志量大且可能含敏感信息，<strong>只存本地</strong>（轮转保留）。回传基座的只有三类：<code>operation</code>（写操作审计）、<code>login</code>（登录登出）、<code>error</code>（未捕获异常与重要运行错误）。</p>
+
+  <h3>D8 · 监控诚实标注数据来源</h3>
+  <p>frpc 自身不输出流量数据，流量只有自建 frps 的 dashboard API 能提供。界面上对拿不到的指标明确显示“不可用”及原因，而不是用估算值冒充。可用性、延迟这类能测准的指标才画曲线。</p>
+
+  <h3>D9 · 技术栈沿用既有约定</h3>
+  <p>后端 Django 5 + DRF + Celery + MySQL / Redis，前端 Vue 3 + Vite + Element Plus + Pinia，与基座及 CSCM 等兄弟项目保持一致，统一响应体、权限串、三队列 Celery 等约定直接复用。</p>
+
+  <h3>D10 · 设计先行</h3>
+  <p>当前仓库处于<strong>设计阶段</strong>：交付文档中心与高保真原型，业务代码按<a href="plan.html">实施计划</a>分里程碑落地。</p>
+
+  <h2>与 podux 的对比</h2>
+  <table>
+    <thead><tr><th>维度</th><th>podux</th><th>FrpManager</th></tr></thead>
+    <tbody>
+      <tr><td>隧道名</td><td>运行时追加 <code>-记录ID</code></td><td><strong>逐字符不变</strong>，双重校验</td></tr>
+      <tr><td>运行方式</td><td>内嵌 frp 库，内存生成配置</td><td>独立 frpc 子进程，真实配置文件</td></tr>
+      <tr><td>frp 版本</td><td>内嵌单一版本</td><td>多版本并存，可上传定制版，按实例指定</td></tr>
+      <tr><td>配置格式</td><td>TOML、frp:// 链接</td><td>TOML / INI / YAML / JSON，含证书压缩包</td></tr>
+      <tr><td>代理类型</td><td>tcp / udp / http / https</td><td>frpc 支持的全部类型与 visitors</td></tr>
+      <tr><td>配置来源</td><td>表单逐字段录入为主</td><td>以导入文件为主，表单录入为辅</td></tr>
+      <tr><td>监控</td><td>服务端 TCP 延迟</td><td>进程 / 登录 / 隧道 / 本地服务 / 节点 / 公网入口 六层</td></tr>
+      <tr><td>告警</td><td>无</td><td>规则、事件、确认、静默、多渠道通知</td></tr>
+      <tr><td>账号</td><td>自带邮箱密码</td><td>Prism 基座登录互通 + 本地角色</td></tr>
+      <tr><td>技术栈</td><td>Go + React</td><td>Django + Vue 3</td></tr>
+    </tbody>
+  </table>
+
+  <h2>术语表</h2>
+  <table>
+    <thead><tr><th>术语</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><strong>实例</strong>（instance）</td><td>一个 frpc 进程及其配置。一份配置文件对应一个实例</td></tr>
+      <tr><td><strong>配置</strong>（config）</td><td>一个配置文件的“家族”，每次重新导入产生一个新<strong>版本</strong>（version）</td></tr>
+      <tr><td><strong>原件</strong>（original）</td><td>用户导入的文件本身，逐字节保存，只读</td></tr>
+      <tr><td><strong>派生配置</strong>（derived）</td><td>增强模式下实际交给 frpc 的文件：原件 + 叠加项</td></tr>
+      <tr><td><strong>叠加项</strong>（overlay）</td><td>只影响 frpc 本地行为的一小组配置键，白名单管理</td></tr>
+      <tr><td><strong>隧道</strong>（tunnel）</td><td>配置里的一个 <code>[[proxies]]</code> 或 <code>[[visitors]]</code> 条目</td></tr>
+      <tr><td><strong>节点</strong>（node）</td><td>frps 服务端（<code>serverAddr:serverPort</code>），自建或购买</td></tr>
+      <tr><td><strong>程序</strong>（binary）</td><td>一个 frpc 可执行文件，可有多个版本并存</td></tr>
+      <tr><td><strong>原生模式</strong>（native）</td><td>直接把原件交给 frpc，不做任何加工；监控靠进程、日志与外部探测</td></tr>
+      <tr><td><strong>增强模式</strong>（enhanced）</td><td>使用派生配置，开启 frpc 管理 API，可读到每条隧道的精确状态</td></tr>
+      <tr><td><strong>基座</strong>（Prism）</td><td>BasicFramework，统一管理账号、登录互通、日志汇总的基础平台</td></tr>
+      <tr><td><strong>影子用户</strong></td><td>基座人员在 FrpManager 本地的只读映射，通过 <code>sso_user_id</code> 绑定</td></tr>
+    </tbody>
+  </table>
+
+  <h2>阅读顺序</h2>
+  <ol>
+    <li>本文 → 了解为什么这么设计；</li>
+    <li><a href="architecture.html">总体架构</a> → 系统由哪些部分组成、怎么部署；</li>
+    <li><a href="frp-engine.html">frp 引擎设计</a> → 配置与进程是怎么管的（系统的心脏）；</li>
+    <li><a href="prism-integration.html">基座接入</a> → 登录与日志回传怎么走；</li>
+    <li><a href="modules.html">功能模块与页面设计</a> → 每个页面长什么样，配合 <code>prototype/</code> 原型对照；</li>
+    <li>其余文档按需查阅；实施节奏见 <a href="plan.html">实施计划与待确认</a>。</li>
+  </ol>
+
+  <div class="callout note"><strong>说明</strong>本文对 frp 行为的描述以 2026-12 的 frp 上游源码（dev 分支，同期最新发布版 v0.72.1）为准，核实过的细节集中在<a href="frp-engine.html">frp 引擎设计</a>；不同版本 frpc 的行为差异在导入预检时会按实际程序版本检测。</div>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

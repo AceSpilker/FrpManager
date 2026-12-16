@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>功能模块与页面设计 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>功能模块与页面设计</h1>
+  <p class="lead">FrpManager 一共有哪些功能、分成几个模块、每个画面长什么样。本文同时是 <code>prototype/</code> 高保真原型的规格书：每个页面的路由都可以在原型里直接打开对照。</p>
+
+  <h2>信息架构</h2>
+  <p>左侧导航分四组，共 14 个一级页面、3 个二级页面；登录相关页面不套用后台外壳。</p>
+  <pre><code>总览
+└── 仪表盘                 /dashboard
+穿透管理
+├── 实例                   /instances          → /instances/:id（详情）
+├── 隧道                   /tunnels            → 右侧抽屉详情
+├── 导入配置               /import             （4 步向导）
+├── 配置文件               /configs            → /configs/:id（详情）
+└── 节点                   /nodes              → /nodes/:id（详情）
+监控告警
+├── 监控中心               /monitoring
+├── 告警                   /alerts             （事件 / 规则 / 通知渠道 / 静默）
+└── 日志中心               /logs               （frpc 日志 / 系统日志）
+系统
+├── frpc 程序              /binaries
+├── 成员与角色             /members            （成员 / 角色）
+├── 审计日志               /audit              （操作日志 / 登录日志）
+└── 系统设置               /settings           （常规 / 引擎 / 监控 / 通知 / 安全 / 基座接入 / 后台任务 / 关于）
+
+登录相关（无外壳）
+├── 登录页                 /login
+├── 登录互通回调页         /sso-callback
+└── 403 / 404              /403 /404（匹配不到的路径落到 404）</code></pre>
+
+  <h3>全局约定</h3>
+  <ul>
+    <li><strong>布局</strong>：全站 CSS Grid。每个菜单页铺满右侧内容区的宽与高，内容区本身不出现整体垂直滚动，只在表格区、列表、日志台、卡片体内部滚动；三档宽度 1440 / 1366 / 1280 回归；</li>
+    <li><strong>页面骨架</strong>：页头（标题 + 一句话说明 + 主操作）/ 主体网格；详情页在页头上方多一行“返回”；</li>
+    <li><strong>状态胶囊</strong>：运行中（绿）、启动中 / 重连中（蓝 / 琥珀）、异常（红）、停止 / 禁用（灰），配色全站统一；</li>
+    <li><strong>敏感信息</strong>：token、口令、私钥内容默认打码为 <code>••••••abcd</code>，“显示”需要 <code>frp:config:reveal</code> 权限，且每次显示都写审计；</li>
+    <li><strong>实时</strong>：实例状态、隧道状态、日志尾随通过 WebSocket 推送；连接断开时页面顶部出现细条提示“实时连接已断开，正在重连”，数据退化为 10 秒轮询；</li>
+    <li><strong>所有写操作</strong>都要二次确认或给出可撤销提示（Toast），并进入审计日志。</li>
+  </ul>
+
+  <h2>登录与入口</h2>
+
+  <h3>登录页 · /login</h3>
+  <table>
+    <tbody>
+      <tr><th>目的</th><td>进入系统的唯一入口。账号由基座统一管理，登录页的主按钮是“使用基座账号登录”</td></tr>
+      <tr><th>布局</th><td>左右两栏：左侧品牌面板（晴空青渐变、Logo、一句话主张、三条能力点）；右侧登录卡片</td></tr>
+      <tr><th>关键元素</th><td>① 主按钮“使用基座账号登录”；② 分隔线“或”；③ 折叠的“使用本地账号登录”链接，展开后是用户名 + 密码 + 验证码表单（<code>?local=1</code> 直接展开）；④ 页脚“账号由基座 Prism 统一管理”与“生产环境请使用 HTTPS”</td></tr>
+      <tr><th>状态</th><td>提交中（按钮转圈）；本地登录失败（账号或密码错误 / 已锁定，验证码刷新）；基座地址未配置时隐藏主按钮、直接显示本地表单；登录互通被关闭时主按钮置灰并说明</td></tr>
+    </tbody>
+  </table>
+
+  <h3>登录互通回调页 · /sso-callback</h3>
+  <p>沿用登录页版式的过渡页，三种呈现：</p>
+  <table>
+    <thead><tr><th>状态</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>正在登录</td><td>转圈 +“正在使用基座账号登录，请稍候…”</td></tr>
+      <tr><td>登录未完成</td><td>按 <code>msgCode</code> 给出具体原因（链接已过期 / 没有权限 / 未分配角色 / 基座暂不可用），两个出口：“重试登录互通”“使用本地账号登录”</td></tr>
+      <tr><td>会话已结束</td><td>“登录会话已被基座结束，请重新登录”+ 返回登录</td></tr>
+    </tbody>
+  </table>
+
+  <h2>总览</h2>
+
+  <h3>仪表盘 · /dashboard</h3>
+  <table>
+    <tbody>
+      <tr><th>目的</th><td>10 秒内回答“我的隧道现在好不好、哪里有问题”</td></tr>
+      <tr><th>布局</th><td>四行网格：Hero 横幅 / 4 张指标卡 / 图表行 / 状态行</td></tr>
+      <tr><th>第 1 行 Hero</th><td>一句话结论（“全部隧道运行正常”或“2 个实例需要处理”）+ 四个关键数字（实例运行 x/y、隧道在线 x/y、节点可达 x/y、待处理告警）+ 右侧“7 日可用性”圆环 + 主操作“导入配置”“查看告警”</td></tr>
+      <tr><th>第 2 行指标卡</th><td>frpc 实例、隧道、frps 节点、今日告警；每张卡带迷你趋势线，点击下钻到对应列表</td></tr>
+      <tr><th>第 3 行</th><td>左：24 小时流量趋势（上行 / 下行面积图，无数据源时显示“流量数据仅自建 frps 可用”）；右：链路拓扑（本地服务 → frpc 实例 → frps 节点 → 公网入口 四列，节点颜色即状态，点击跳详情）</td></tr>
+      <tr><th>第 4 行</th><td>待处理告警列表（按级别排序，可直接“确认”）· 最近事件时间线（登录、启停、崩溃、配置变更）· 基座接入状态卡（心跳、日志回传、人员同步三个指示灯）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>穿透管理</h2>
+
+  <h3>实例列表 · /instances</h3>
+  <table>
+    <tbody>
+      <tr><th>目的</th><td>所有 frpc 实例的总览与批量启停入口</td></tr>
+      <tr><th>页头</th><td>标题 + 说明；主操作“导入配置”，次操作“刷新”</td></tr>
+      <tr><th>筛选栏</th><td>关键字、状态多选、节点、运行模式；右侧表格 / 卡片视图切换</td></tr>
+      <tr><th>表格列</th><td>实例（名称 + 配置文件名 + 标签）· 状态 · 登录 · 隧道（在线 / 总数，带比例条）· 节点 · frpc 版本 · 运行模式 · CPU / 内存 · 运行时长 · 重启次数 · 操作</td></tr>
+      <tr><th>行操作</th><td>启动 / 停止 / 重启（按当前状态切换）、日志（直达详情日志页签）、更多菜单（热重载、自启动开关、编辑叠加项、删除）</td></tr>
+      <tr><th>状态</th><td>空状态：“还没有实例，导入第一份配置文件”；筛选无结果的提示；启动失败行内给出原因码并高亮</td></tr>
+    </tbody>
+  </table>
+
+  <h3>实例详情 · /instances/:id</h3>
+  <p>页头：返回 + 实例名 + 状态与登录胶囊 + 操作组（启动 / 停止 / 重启 / 热重载 / 更多）。页头下方一条信息带：节点、frpc 版本、运行模式、PID、运行时长、重启次数。主体是 6 个页签，页签内容区铺满剩余高度。</p>
+  <table>
+    <thead><tr><th>页签</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>概览</td><td>左：隧道表格（名称 / 类型 / 本地地址 / 公网地址 / 状态 / 延迟）；右列：进程资源（CPU、内存迷你曲线）、最近事件、连接信息（节点、run id、管理 API 端口）</td></tr>
+      <tr><td>隧道</td><td>该实例的全部代理与 visitor；列同“隧道列表”；行点击打开隧道抽屉</td></tr>
+      <tr><td>日志</td><td>实时日志台：工具栏（暂停 / 自动滚动 / 级别过滤 / 关键字 / 下载 / 全屏），行按级别着色，事件行带图标</td></tr>
+      <tr><td>配置</td><td>三个子页签：原始文件 / 派生配置 / 差异。右上角有“不变量校验通过”徽标；右侧栏显示配置元信息（格式、SHA-256、版本、导入时间、校验结果）。敏感值打码，可切换显示</td></tr>
+      <tr><td>监控</td><td>24 小时状态时间线（按可用 / 重连 / 不可用着色的色带）、节点延迟曲线、进程 CPU / 内存；时间范围 1h / 24h / 7d</td></tr>
+      <tr><td>事件</td><td>该实例的事件流：时间 / 级别 / 类型 / 说明；可按类型过滤；支持导出</td></tr>
+    </tbody>
+  </table>
+
+  <h3>隧道 · /tunnels</h3>
+  <table>
+    <tbody>
+      <tr><th>目的</th><td>跨实例查看每一条隧道，回答“这个服务对外地址是什么、通不通”</td></tr>
+      <tr><th>筛选栏</th><td>关键字、类型（tcp / udp / http / https / stcp / sudp / xtcp / tcpmux / visitor）、状态、所属实例、节点</td></tr>
+      <tr><th>表格列</th><td>隧道名称（等宽字体 + 复制）· 类型徽标 · 所属实例 · 节点 · 本地地址 · 公网地址 · 状态 · 延迟 · 今日流量 · 操作（复制地址 / 立即探测 / 详情）</td></tr>
+      <tr><th>详情抽屉</th><td>上半：链路图（本地服务 → frpc → frps → 公网入口，逐段着色）；中部：字段表（全名、类型、本地 / 远程地址、域名、plugin、transport、健康检查）；下半：最近探测结果与相关日志</td></tr>
+    </tbody>
+  </table>
+
+  <h3>导入配置 · /import</h3>
+  <p>4 步向导，左侧竖向步骤条，右侧内容。每一步的默认值都可直接“下一步”。</p>
+  <table>
+    <thead><tr><th>步骤</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>① 选择来源</td><td>三张方式卡：上传文件（拖拽区，接受 .toml / .ini / .yaml / .yml / .json / .zip）· 粘贴内容 · 从 URL 下载（输入服务商给的下载链接）</td></tr>
+      <tr><td>② 解析与预检</td><td>左：解析结果（公共段摘要 + 隧道列表：名称 / 类型 / 本地 → 远程）；右：预检清单（通过 / 警告 / 阻断 三色）。顶部一条醒目的<strong>“原名保证”横幅</strong>：隧道名称 N 个，导入前后逐字符一致，并列出全部全名</td></tr>
+      <tr><td>③ 运行设置</td><td>实例名称（默认取文件名）· 标签 · frpc 程序（版本下拉，不匹配时有提示）· 运行模式（原生 / 增强，单选卡片，各有一段说明）· “导入后立即启动并保持运行”开关 · 叠加项预览（增强模式才显示：管理端口、日志级别、loginFailExit）</td></tr>
+      <tr><td>④ 完成</td><td>结果卡：配置已保存（版本 v1）、实例已创建、启动状态；后续动作“查看实例”“继续导入”</td></tr>
+    </tbody>
+  </table>
+
+  <h3>配置文件库 · /configs 与 配置详情 · /configs/:id</h3>
+  <table>
+    <tbody>
+      <tr><th>列表</th><td>表格：名称 · 格式徽标 · 当前版本 · 隧道数 · 关联实例 · 节点 · 状态（使用中 / 草稿 / 已归档 / 校验失败）· SHA-256 短码 · 更新时间 · 操作（查看 / 导出 / 导入新版本 / 比较）</td></tr>
+      <tr><th>详情页签</th><td>原始文件（语法高亮、敏感值打码、下载）· 派生配置（增强模式实例才有）· 差异对比（原件 vs 派生，或任意两个版本之间，并排 / 行内切换）· 版本历史（每个版本的时间、导入人、变更摘要，可回滚到某版本）</td></tr>
+      <tr><th>右侧栏</th><td>元信息（格式、大小、SHA-256、来源）· <code>frpc verify</code> 结果 · 不变量校验结果 · 关联实例</td></tr>
+    </tbody>
+  </table>
+
+  <h3>节点 · /nodes 与 节点详情 · /nodes/:id</h3>
+  <table>
+    <tbody>
+      <tr><th>列表</th><td>卡片网格：节点名 · 服务商标签（自建 / 购买）· 地址（等宽）· 地区 · 延迟大数字 + 迷你曲线 · 可达状态胶囊 · 协议 / TLS 标签 · 实例数 / 隧道数 · 套餐到期（购买的节点）· 操作（立即探测 / 详情 / 编辑）</td></tr>
+      <tr><th>详情</th><td>延迟曲线（24h / 7d）· 30 段可用性色带 · 地理与归属信息 · 该节点上的实例与隧道 · 自建节点的 dashboard 链接 · 编辑抽屉（名称、服务商、备注、到期日）</td></tr>
+    </tbody>
+  </table>
+
+  <h2>监控告警</h2>
+
+  <h3>监控中心 · /monitoring</h3>
+  <p>顶部：时间范围（1h / 6h / 24h / 7d / 30d）+ 对象选择（全部 / 某实例 / 某隧道）。四个页签：</p>
+  <table>
+    <thead><tr><th>页签</th><th>图表</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>流量</td><td>上行 / 下行面积图，按实例堆叠；今日流量排行</td><td>仅自建 frps 有数据；无数据源时显示原因</td></tr>
+      <tr><td>可用性</td><td>热力图：每条隧道一行 × 30 个时间桶，颜色 = 可用率；右侧可用率排行</td><td>数据来自管理 API 轮询与探测</td></tr>
+      <tr><td>节点延迟</td><td>多折线（每个节点一条）+ 当前值、均值、峰值表</td><td>来自 TCP / TLS 探测</td></tr>
+      <tr><td>进程资源</td><td>每个 frpc 实例的 CPU、内存曲线</td><td>来自 psutil</td></tr>
+    </tbody>
+  </table>
+
+  <h3>告警 · /alerts</h3>
+  <table>
+    <thead><tr><th>页签</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>告警事件</td><td>筛选：级别、状态（未处理 / 已确认 / 已恢复）、对象、时间；表格：级别 · 标题 · 对象 · 规则 · 持续时长 · 状态 · 通知次数 · 操作（确认 / 静默 / 解决）；行展开看时间线与通知记录</td></tr>
+      <tr><td>规则</td><td>规则卡片列表，每张卡：名称、说明、适用对象、阈值、级别、通知渠道、开关；点击编辑（抽屉）</td></tr>
+      <tr><td>通知渠道</td><td>渠道卡片：邮件、Webhook、企业微信、钉钉、飞书、Bark、Telegram；每张卡有“发送测试”，显示最近发送结果</td></tr>
+      <tr><td>静默</td><td>静默规则表：匹配条件、生效到、创建人；可新建、可提前结束</td></tr>
+    </tbody>
+  </table>
+
+  <h3>日志中心 · /logs</h3>
+  <p>页签：frpc 日志 / 系统日志。筛选：实例、级别、时间范围、关键字。结果表：时间 · 级别 · 实例 · 内容（已脱敏，事件行带类型图标）。右上角“实时尾随”开关（打开后新行从底部追加）与“导出”。</p>
+
+  <h2>系统</h2>
+
+  <h3>frpc 程序 · /binaries</h3>
+  <p>工具栏：“从 GitHub 下载”（版本下拉 + 镜像地址开关，任务进入后台队列）与“上传程序”。列表：版本 · 平台 / 架构 · 来源（GitHub / 手动上传 / 服务商定制）· 大小 · SHA-256 · 状态（已校验 / 未对照 / 损坏）· 使用中的实例数 · 默认标记 · 操作（设为默认 / 校验 / 删除）。正在被实例使用的程序不能删除。</p>
+
+  <h3>成员与角色 · /members</h3>
+  <p>“成员”页签：影子用户表（用户 · 部门 · 本地角色标签 · 来源（基座 / 本地）· 最近登录 · 状态），唯一可做的操作是“分配角色”。页面顶部提示“账号由基座统一管理，这里只能分配本系统内的角色”。“角色”页签：角色表 + 权限树编辑抽屉（按模块分组的复选框）。</p>
+
+  <h3>审计日志 · /audit</h3>
+  <p>“操作日志”页签：时间 · 操作人 · 模块 · 动作 · 对象 · 结果 · IP · 耗时 · trace_id；行点击打开详情抽屉（参数已打码）。“登录日志”页签：时间 · 用户 · 方式（基座登录互通 / 本地）· 结果 · 原因码 · IP · 浏览器。每张表右上角有“回传状态”小标：显示该类日志回传基座的成功 / 失败计数。</p>
+
+  <h3>系统设置 · /settings</h3>
+  <p>左侧设置导航 + 右侧表单，分 8 组：</p>
+  <table>
+    <thead><tr><th>分组</th><th>设置项</th></tr></thead>
+    <tbody>
+      <tr><td>常规</td><td>系统名称、访问地址（拼回调用）、时区、语言、数据目录（只读）</td></tr>
+      <tr><td>引擎</td><td>默认运行模式、默认 frpc 程序、自动重启开关与退避上限、启动超时、管理端口池、透传环境变量白名单、错误特征库</td></tr>
+      <tr><td>监控</td><td>节点探测间隔、本地服务探测开关、公网入口探测开关、原始 / 小时 / 日指标保留时长、流量数据源</td></tr>
+      <tr><td>通知</td><td>全局静默、最小通知间隔、聚合窗口</td></tr>
+      <tr><td>安全</td><td>会话时长、本地登录开关、登录失败锁定阈值、审计保留天数、允许显示凭证的角色</td></tr>
+      <tr><td>基座接入</td><td>连接状态卡（基座地址、系统标识、心跳、登录互通是否开通、回传策略、最近同步时间）· 日志回传统计（已发送 / 失败 / 丢弃 / 缓冲中）· 三个按钮：测试连接、发送测试日志、立即同步人员</td></tr>
+      <tr><td>后台任务</td><td>周期任务表：名称 · 计划 · 最近执行 · 状态 · 耗时</td></tr>
+      <tr><td>关于</td><td>版本、frpc 程序版本、依赖、文档链接</td></tr>
+    </tbody>
+  </table>
+
+  <h2>全局组件</h2>
+  <table>
+    <thead><tr><th>组件</th><th>行为</th></tr></thead>
+    <tbody>
+      <tr><td>顶栏搜索（⌘K）</td><td>输入后同时搜实例、隧道、节点、配置文件，按类型分组，回车直达</td></tr>
+      <tr><td>通知铃铛</td><td>未处理的告警事件（最多 20 条），“全部已读”、单条“确认”</td></tr>
+      <tr><td>用户菜单</td><td>当前用户（姓名、部门、本地角色）、基座个人中心（跳基座）、修改密码（本地账号）、退出登录</td></tr>
+      <tr><td>侧栏底部状态卡</td><td>engine 心跳、在线实例数、基座连接三个指示灯</td></tr>
+      <tr><td>403 / 404</td><td>无权限：说明缺少哪个权限并提供返回；未找到：提供回仪表盘</td></tr>
+    </tbody>
+  </table>
+
+  <h2>原型导览</h2>
+  <p>原型是纯静态页面（hash 路由、无构建步骤），演示数据全部虚构，时间冻结在 <strong>2026-12-16 10:30</strong>。启动方式见<a href="dev-environment.html">开发环境</a>。对照表：</p>
+  <table>
+    <thead><tr><th>画面</th><th>原型路由</th><th>设计文档</th></tr></thead>
+    <tbody>
+      <tr><td>登录页 / 回调页</td><td><code>#/login</code> · <code>#/sso-callback</code></td><td><a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td>仪表盘</td><td><code>#/dashboard</code></td><td>本文</td></tr>
+      <tr><td>实例列表 / 详情</td><td><code>#/instances</code> · <code>#/instances/1</code></td><td><a href="frp-engine.html">frp 引擎</a></td></tr>
+      <tr><td>隧道</td><td><code>#/tunnels</code></td><td><a href="monitoring.html">监控与告警</a></td></tr>
+      <tr><td>导入向导</td><td><code>#/import</code></td><td><a href="frp-engine.html">frp 引擎</a></td></tr>
+      <tr><td>配置文件 / 详情</td><td><code>#/configs</code> · <code>#/configs/1</code></td><td><a href="frp-engine.html">frp 引擎</a></td></tr>
+      <tr><td>节点 / 详情</td><td><code>#/nodes</code> · <code>#/nodes/1</code></td><td><a href="monitoring.html">监控与告警</a></td></tr>
+      <tr><td>监控中心</td><td><code>#/monitoring</code></td><td><a href="monitoring.html">监控与告警</a></td></tr>
+      <tr><td>告警</td><td><code>#/alerts</code></td><td><a href="monitoring.html">监控与告警</a></td></tr>
+      <tr><td>日志中心</td><td><code>#/logs</code></td><td><a href="frp-engine.html">frp 引擎</a></td></tr>
+      <tr><td>frpc 程序</td><td><code>#/binaries</code></td><td><a href="frp-engine.html">frp 引擎</a></td></tr>
+      <tr><td>成员与角色</td><td><code>#/members</code></td><td><a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td>审计日志</td><td><code>#/audit</code></td><td><a href="prism-integration.html">基座接入</a></td></tr>
+      <tr><td>系统设置</td><td><code>#/settings</code></td><td>各篇</td></tr>
+      <tr><td>403 / 404</td><td><code>#/403</code> · <code>#/__nope</code></td><td><a href="security.html">安全设计</a></td></tr>
+    </tbody>
+  </table>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# 环境变量与密钥（只保留 .env.example）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+master.key
+
+# 本地运行时目录（配置原件、派生配置、日志、PID 文件、下载的 frpc 程序）
+var/
+backend/var/
+logs/
+*.log
+*.pid
+
+# 依赖与构建产物
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+
+# 构建输出
+deploy/out/
+*.tar.gz

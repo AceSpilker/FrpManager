@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>核心流程与状态机 · FrpManager 文档</title>
+<link rel="stylesheet" href="doc.css?v=1">
+</head>
+<body>
+<main class="doc">
+
+  <h1>核心流程与状态机</h1>
+  <p class="lead">系统里所有“会动的东西”：导入、启停、崩溃恢复、热重载、监控告警、登录互通，各自按什么顺序发生、状态怎么流转、出错了系统怎么反应。</p>
+
+  <h2>导入流程（四步向导）</h2>
+  <p>导入向导共四步，默认值可直接下一步（目标：<strong>导入即运行</strong>）。关键红线：前三步全部发生在内存与临时区，<strong>确认之前不落库</strong>；预检与解析细节见<a href="frp-engine.html">frp 引擎设计</a>。</p>
+  <table>
+    <thead><tr><th>步骤</th><th>界面</th><th>服务端发生什么</th></tr></thead>
+    <tbody>
+      <tr><td>① 选择文件与程序</td><td>上传 / 粘贴 / URL / 压缩包，选择 frpc 程序</td><td>文件进临时区 <code>var/uploads/tmp</code>；解析为 <code>ParsedConfig</code>（toml / ini / yaml / json），<strong>不落库</strong>；解析报错只报行列号与原因，不回显出错行内容</td></tr>
+      <tr><td>② 预检结果</td><td>检查项清单、隧道数量与全名列表（“导入前后逐字符一致”）</td><td>全部检查在内存完成：必填字段、代理名唯一性、<code>frpc verify</code>、节点连通性、隧道冲突、敏感信息识别等；结果分三级（见下表）</td></tr>
+      <tr><td>③ 运行参数</td><td>实例名、运行模式（原生 / 增强）、程序版本、叠加项</td><td>仍不落库；选增强模式时预生成派生配置，并完成三道校验的前两道（静态比对 + <code>frpc verify</code>）</td></tr>
+      <tr><td>④ 完成</td><td>创建结果 + 可选“立即启动”</td><td>单事务落库（见下）；勾选“立即启动”则置 <code>enabled=true</code> 并唤醒 engine，之后的流转见<a href="#h2-2">实例状态机</a></td></tr>
+    </tbody>
+  </table>
+
+  <h3>预检三级结果</h3>
+  <table>
+    <thead><tr><th>级别</th><th>行为</th><th>典型项</th></tr></thead>
+    <tbody>
+      <tr><td><strong>阻断</strong></td><td>不能进入下一步，向导停在当前步</td><td>语法解析失败、缺 <code>serverAddr</code> / 代理、文件内代理重名、<code>frpc verify</code> 不通过、INI + 仅新版程序却选增强</td></tr>
+      <tr><td><strong>警告</strong></td><td>可以继续，但必须勾选“我知道并仍要继续”</td><td>隧道名与现有实例冲突（同节点、同 user、同名）、程序版本可能不匹配、节点当前不可达、附件缺失</td></tr>
+      <tr><td><strong>提示</strong></td><td>仅展示，不拦截</td><td>本地服务端口暂不可连（服务可能稍后启动）、识别到 <code>auth.token</code>（界面打码）</td></tr>
+    </tbody>
+  </table>
+
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">主路径</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-blue"><b>上传文件</b><span>toml / ini / yaml / json（+ 附件）</span></div>
+          <span class="dg-h"><i>解析</i></span>
+          <div class="dg-box dg-c-violet"><b>预检（三级结果）</b><span>内存完成 · 不落库</span></div>
+          <span class="dg-h"><i>阻断 = 0</i></span>
+          <div class="dg-box dg-c-violet"><b>确认创建</b><span>用户点“完成”</span></div>
+        </div>
+        <div class="dg-v"><i>单事务</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-green"><b>落库</b><span>fm_config · fm_config_version · fm_node · fm_instance · fm_tunnel</span></div>
+          <span class="dg-h"><i>可选</i></span>
+          <div class="dg-box dg-c-amber"><b>立即启动</b><span>enabled=true → engine 接手</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">阻断 / 警告分支</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>阻断</b><span>停在当前步，不产生任何数据</span></div>
+        <div class="dg-box dg-c-amber"><b>警告</b><span>勾选“仍要继续”方可下一步</span></div>
+        <div class="dg-box"><b>提示</b><span>仅展示，不拦截</span></div>
+        <span class="dg-h"><i>失败清理</i></span>
+        <div class="dg-box"><b>临时区删除</b><span>uploads/tmp 解析完成即删</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h3>确认后落库（一个事务）</h3>
+  <ul>
+    <li><code>fm_config</code>：配置家族，同名家族已存在则复用，不重复建；</li>
+    <li><code>fm_config_version</code>：新版本 <code>v&lt;n+1&gt;</code>；SHA-256 与已有版本相同则<strong>不产生新版本</strong>；原件逐字节写入 <code>var/configs/&lt;config_id&gt;/v&lt;n&gt;/</code>（0600），<code>auth.token</code> 加密存 <code>token_enc</code>；</li>
+    <li><code>fm_node</code>：按 <code>serverAddr:serverPort</code> 自动归并（UK(host, port)），自建 / 购买类型从配置推断，不重复建节点；</li>
+    <li><code>fm_instance</code>：一份配置一个实例，实例名默认取配置文件名；</li>
+    <li><code>fm_tunnel</code>：每条代理 / visitor 一行，<strong>原名逐字符保存</strong>，全名 <code>{user}.{name}</code>；</li>
+    <li>任何一步失败整个事务回滚，不留半份数据；落库成功后清理临时区。</li>
+  </ul>
+
+  <h2 id="h2-2">实例状态机</h2>
+  <p>实例的<strong>期望状态</strong>只有 <code>enabled</code> 一个开关；<code>state</code> 是 engine 维护的运行时状态，每变化一次发布到 Redis 频道 <code>frpmgr:engine:state</code>，经 WebSocket 推给页面。</p>
+
+  <h3>状态总表</h3>
+  <table>
+    <thead><tr><th>状态</th><th>含义</th><th>是否可自动恢复</th></tr></thead>
+    <tbody>
+      <tr><td><code>STOPPED</code></td><td>已停止：<code>enabled=false</code>，或从未启动</td><td>否（等人工启动）</td></tr>
+      <tr><td><code>STARTING</code></td><td>启动中：前置检查、拉起 frpc，20 秒内判定结果</td><td>是（自动转入 RUNNING / CRASHED / ERROR）</td></tr>
+      <tr><td><code>RUNNING</code></td><td>进程运行中；登录是否成功看 <code>login_state</code></td><td>稳定态</td></tr>
+      <tr><td><code>RECONNECTING</code></td><td>控制连接断开，frpc 正在自动重连</td><td>是（重连成功回 RUNNING）</td></tr>
+      <tr><td><code>STOPPING</code></td><td>停止中：SIGTERM，最多等 10 秒后 SIGKILL</td><td>是（必然到 STOPPED）</td></tr>
+      <tr><td><code>BACKOFF</code></td><td>崩溃退避：等待下一次自动重启（1s→2s→4s→…，上限 300s）</td><td>是（退避到期自动重启）</td></tr>
+      <tr><td><code>CRASHED</code></td><td>进程意外退出，退出码与原因已归类</td><td>是（随即转入 BACKOFF）</td></tr>
+      <tr><td><code>ERROR</code></td><td>启动前提不满足：检查失败、不变量失败、同处连续失败；<strong>不自动重试</strong></td><td>否（人工处理后启动）</td></tr>
+      <tr><td><code>UNKNOWN</code></td><td>未定：engine 刚重启、状态缺失</td><td>是（对齐循环落定）</td></tr>
+    </tbody>
+  </table>
+
+  <h3>状态图</h3>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">主路径（正常启停）</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>STOPPED</b><span>enabled=false</span></div>
+        <span class="dg-h"><i>启动 / enabled=true</i></span>
+        <div class="dg-box dg-c-violet"><b>STARTING</b><span>前置检查 + 拉起 ≤ 20s</span></div>
+        <span class="dg-h"><i>登录成功 / API 可用</i></span>
+        <div class="dg-box dg-c-green"><b>RUNNING</b><span>稳定运行 · 10 分钟计数归零</span></div>
+        <span class="dg-h"><i>停止</i></span>
+        <div class="dg-box dg-c-violet"><b>STOPPING</b><span>SIGTERM → 10s → SIGKILL</span></div>
+        <span class="dg-h"><i>退出</i></span>
+        <div class="dg-box dg-c-blue"><b>STOPPED</b><span>写“已停止”事件</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">异常路径（崩溃 / 错误）</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-amber"><b>RUNNING / RECONNECTING</b><span>进程意外退出</span></div>
+          <span class="dg-h"><i>记 exit_code</i></span>
+          <div class="dg-box dg-c-amber"><b>CRASHED</b><span>原因归类</span></div>
+          <span class="dg-h"><i>enabled=true</i></span>
+          <div class="dg-box dg-c-amber"><b>BACKOFF</b><span>1s→2s→…→300s</span></div>
+          <span class="dg-h"><i>到期重启 / 手动启动清零</i></span>
+          <div class="dg-box dg-c-blue"><b>STARTING</b><span>回到主路径</span></div>
+        </div>
+        <div class="dg-v"><i>另一条异常路</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>STARTING</b><span>启动前检查失败</span></div>
+          <span class="dg-h"><i>不自动重试</i></span>
+          <div class="dg-box dg-c-amber"><b>ERROR</b><span>记录原因 · 触发告警</span></div>
+          <span class="dg-h"><i>人工修复后启动</i></span>
+          <div class="dg-box dg-c-blue"><b>STARTING</b><span>重新检查</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>迁移表</h3>
+  <table>
+    <thead><tr><th>当前状态</th><th>事件</th><th>下一状态</th><th>副作用</th></tr></thead>
+    <tbody>
+      <tr><td>STOPPED</td><td>用户点“启动”（<code>enabled=true</code>）</td><td>STARTING</td><td>写审计、发布 <code>frpmgr:engine:cmd</code>；<strong>手动启动清零退避</strong></td></tr>
+      <tr><td>STOPPED / CRASHED / BACKOFF</td><td>engine 对齐发现 <code>enabled=true</code></td><td>STARTING</td><td>执行启动前检查（每秒对齐一次，指令到达立即对齐）</td></tr>
+      <tr><td>STARTING</td><td>启动前检查失败（程序缺失、文件哈希不符、不变量失败、<code>frpc verify</code> 不过、管理端口被占）</td><td>ERROR</td><td>记 <code>last_error_code / msg</code>（脱敏）、写事件、触发 <code>instance_error</code>；<strong>不自动重试</strong></td></tr>
+      <tr><td>STARTING</td><td>20 秒内登录成功（原生）或管理 API 可用（增强）</td><td>RUNNING</td><td>写 PID 与 <code>started_at</code>，<code>login_state=LOGGED_IN</code></td></tr>
+      <tr><td>STARTING</td><td>进程提前退出</td><td>CRASHED</td><td>记 <code>exit_code</code> 并归类原因</td></tr>
+      <tr><td>STARTING</td><td>超时仍未见登录成功</td><td>RUNNING</td><td><code>login_state</code> 停留 NOT_LOGGED_IN / LOGIN_FAILED，交给告警规则</td></tr>
+      <tr><td>RUNNING</td><td>控制连接断开</td><td>RECONNECTING</td><td>重连计数 +1；隧道转 OFFLINE</td></tr>
+      <tr><td>RECONNECTING</td><td>再次登录成功</td><td>RUNNING</td><td>隧道状态由轮询 / 日志恢复</td></tr>
+      <tr><td>RUNNING / RECONNECTING</td><td>进程意外退出</td><td>CRASHED</td><td>记 <code>exit_code</code>、写“崩溃”事件</td></tr>
+      <tr><td>CRASHED</td><td><code>enabled=true</code></td><td>BACKOFF</td><td>退避 1s→2s→4s→…，上限 300s（可调）</td></tr>
+      <tr><td>BACKOFF</td><td>退避到期</td><td>STARTING</td><td><code>restart_count</code> +1，重新执行启动流程</td></tr>
+      <tr><td>BACKOFF</td><td><code>enabled=false</code>（退避中停用）</td><td>STOPPED</td><td><strong>取消本次重启</strong></td></tr>
+      <tr><td>RUNNING</td><td>连续稳定运行 10 分钟</td><td>RUNNING（不变）</td><td><code>restart_count</code> 与退避<strong>归零</strong></td></tr>
+      <tr><td>RUNNING / RECONNECTING</td><td>用户点“停止”（<code>enabled=false</code>）</td><td>STOPPING</td><td>SIGTERM；写审计；手动停止取消退避</td></tr>
+      <tr><td>STOPPING</td><td>进程退出，或 10 秒超时</td><td>STOPPED</td><td>超时补 SIGKILL；关管理端口；写“已停止”事件</td></tr>
+      <tr><td>任意</td><td>engine 重启</td><td>UNKNOWN → 按期望状态落定</td><td>扫描 PID 文件：存活进程<strong>收养</strong>（接管日志与管理 API 轮询）；不在则按 <code>enabled</code> 重新拉起</td></tr>
+      <tr><td>ERROR</td><td>人工修复后点“启动”</td><td>STARTING</td><td>清零退避，重新执行前置检查</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn"><strong>loginFailExit 的两条岔路</strong>叠加项 <code>loginFailExit=true</code>（很多原件的默认）：首次登录失败进程立即退出（日志特征 <code>login to the server failed: … With loginFailExit enabled, no additional retries will be attempted</code>）→ CRASHED → BACKOFF 循环；同一处连续失败 5 次（默认）→ ERROR 等人工处理。<code>=false</code>：frpc 自己持续重试（间隔上限 10 秒，控制连接断开后 20 秒），实例保持 RUNNING / RECONNECTING、<code>login_state=LOGIN_FAILED</code>，由 <code>instance_login_failed</code> 告警接手。节点抖动场景建议叠加为 false，见<a href="frp-engine.html">frp 引擎设计</a>。</div>
+
+  <h2>隧道状态机</h2>
+  <p>隧道状态存在 <code>fm_tunnel.status</code>，取值六种；它是<strong>推导出来的</strong>，不是 engine 直接控制的。错误原文（已脱敏）存 <code>status_err</code> 并归类错误码。</p>
+  <table>
+    <thead><tr><th>状态</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><span class="st st-done">ONLINE</span></td><td>在线，正常转发</td></tr>
+      <tr><td><span class="st st-todo">OFFLINE</span></td><td>离线：代理关闭、控制连接断开或实例未运行</td></tr>
+      <tr><td><span class="st st-todo">START_ERROR</span></td><td>启动被拒：frps 拒绝（名字冲突、远程端口不可用等）</td></tr>
+      <tr><td><span class="st st-todo">CHECK_FAILED</span></td><td>健康检查失败：本地服务不健康，frp 已把它从 frps 摘除</td></tr>
+      <tr><td><span class="st st-todo">UNKNOWN</span></td><td>未知：刚启动尚未落定，或管理 API 不可达 —— 系统不猜测</td></tr>
+      <tr><td><span class="st st-todo">DISABLED</span></td><td>已停用：配置 <code>enabled=false</code> 或不在 <code>start</code> 列表；不参与可用率与告警</td></tr>
+    </tbody>
+  </table>
+
+  <h3>增强模式：管理 API 六相映射</h3>
+  <p>engine 每 5 秒请求 <code>GET /api/status</code>，把 frpc 的六种运行状态映射为系统隧道状态（与<a href="frp-engine.html">frp 引擎设计</a>一致）：</p>
+  <table>
+    <thead><tr><th>frpc 状态</th><th>系统隧道状态</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><code>running</code></td><td><span class="st st-done">在线 ONLINE</span></td><td>正常转发</td></tr>
+      <tr><td><code>new</code> / <code>wait start</code></td><td><span class="st st-doing">启动中</span></td><td>尚未完成注册的过渡态；<code>tunnel_up</code> 记 0，不触发 <code>tunnel_offline</code></td></tr>
+      <tr><td><code>start error</code></td><td><span class="st st-todo">启动被拒 START_ERROR</span></td><td>记录 frpc 返回的错误信息并归类</td></tr>
+      <tr><td><code>check failed</code></td><td><span class="st st-todo">健康检查失败 CHECK_FAILED</span></td><td>本地服务不健康，frp 已把它从 frps 摘除</td></tr>
+      <tr><td><code>closed</code></td><td><span class="st st-todo">离线 OFFLINE</span></td><td>代理已关闭</td></tr>
+      <tr><td>代理配置了 <code>enabled=false</code></td><td><span class="st st-todo">已停用 DISABLED</span></td><td>不会出现在状态里，按配置判定</td></tr>
+      <tr><td>管理 API 连续不可达而进程仍在</td><td><span class="st st-todo">未知 UNKNOWN</span></td><td>frpc 卡在启动阶段，登录与隧道状态按“未知”展示，不猜测</td></tr>
+    </tbody>
+  </table>
+
+  <h3>原生模式：日志事件推断</h3>
+  <p>没有管理 API，隧道状态只能从日志事件近似推断，粒度比增强模式粗：</p>
+  <table>
+    <thead><tr><th>日志 / 进程事件</th><th>推导状态</th></tr></thead>
+    <tbody>
+      <tr><td>登录成功后出现代理<strong>启动成功</strong>类日志</td><td><span class="st st-done">ONLINE</span></td></tr>
+      <tr><td>代理<strong>启动报错</strong>类日志（名字冲突、端口不可用等）</td><td><span class="st st-todo">START_ERROR</span></td></tr>
+      <tr><td>健康检查失败告警日志</td><td><span class="st st-todo">CHECK_FAILED</span></td></tr>
+      <tr><td>连接<strong>断开</strong>类日志、进程退出、实例未运行</td><td><span class="st st-todo">OFFLINE</span></td></tr>
+      <tr><td>刚启动尚未匹配到任何事件、日志缺失</td><td><span class="st st-todo">UNKNOWN</span></td></tr>
+      <tr><td>配置 <code>enabled=false</code> / 不在 <code>start</code> 列表</td><td><span class="st st-todo">DISABLED</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>迁移表</h3>
+  <table>
+    <thead><tr><th>事件</th><th>状态变化</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>实例启动后首次轮询 / 首个日志事件</td><td>UNKNOWN → 六种状态之一</td><td>落定前不猜测</td></tr>
+      <tr><td>frpc 上报 <code>running</code>（或原生启动成功日志）</td><td>→ ONLINE</td><td>—</td></tr>
+      <tr><td><code>start error</code></td><td>→ START_ERROR</td><td><code>status_err</code> 记错误原文（脱敏），归类错误码</td></tr>
+      <tr><td><code>check failed</code></td><td>→ CHECK_FAILED</td><td>本地服务不健康</td></tr>
+      <tr><td><code>closed</code> / 控制连接断开 / 实例停止</td><td>→ OFFLINE</td><td>实例进入 STOPPING / STOPPED 时全部隧道随之离线</td></tr>
+      <tr><td>重新登录并恢复 running</td><td>→ ONLINE</td><td>—</td></tr>
+      <tr><td>管理 API 连续不可达而进程仍在</td><td>→ UNKNOWN</td><td>恢复可达后下个轮询周期落定</td></tr>
+      <tr><td>实例切换配置版本</td><td>行整体重建（见下）</td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <h3>版本切换与隧道重建</h3>
+  <p><code>fm_tunnel</code> 每行带 <code>config_version_id</code>，标明由哪个版本解析而来。实例切换配置版本时，隧道行按新版本<strong>整体重建：同一事务内先删后插</strong>；历史变化交给 <code>fm_instance_event</code>。重建出来的行以 UNKNOWN 起步，由下一个轮询周期 / 日志事件落定。见<a href="database.html">数据库设计</a>。</p>
+
+  <h2>配置变更流程</h2>
+  <p>服务商改了隧道、用户想调整配置时，走“新版本 → 对比 → 应用”三步，旧版本永远保留。</p>
+  <ol>
+    <li><strong>导入新版本</strong>：在配置详情页导入新文件 → 生成 <code>v&lt;n+1&gt;</code>（SHA-256 相同则不产生新版本）；</li>
+    <li><strong>diff 摘要</strong>：<code>diff_summary</code> 展示新增 / 删除 / 修改了哪些隧道，敏感值打码；用户确认后再应用；</li>
+    <li><strong>应用</strong>：实例的 <code>config_version_id</code> 指向新版本，隧道行整体重建（一个事务）；</li>
+    <li><strong>生效方式二选一</strong>（由“公共段是否变化”自动判定）：<strong>热重载</strong>（仅增强模式）或<strong>重启实例</strong>；</li>
+    <li><strong>回滚</strong> = 应用旧版本，走完全相同的路径。</li>
+  </ol>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-green">主路径：公共段未变 → 热重载</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>导入新版本</b><span>v&lt;n+1&gt; · 原件只读保存</span></div>
+        <span class="dg-h"><i>对比</i></span>
+        <div class="dg-box dg-c-violet"><b>diff 摘要</b><span>新增 / 删除 / 修改 · 敏感打码</span></div>
+        <span class="dg-h"><i>应用</i></span>
+        <div class="dg-box dg-c-green"><b>指向新版本</b><span>隧道表一个事务重建</span></div>
+        <span class="dg-h"><i>公共段未变</i></span>
+        <div class="dg-box dg-c-green"><b>热重载</b><span>重写派生配置 → PUT /api/config → GET /api/reload</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">分支：公共段变更 / 回滚 / 原生模式</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>公共段有变化</b><span>节点 / 认证 / user 任一变动</span></div>
+        <span class="dg-h"><i>必须</i></span>
+        <div class="dg-box dg-c-amber"><b>重启实例</b><span>停止 + 启动，登录会话重建</span></div>
+        <span class="dg-h"><i>另一分支</i></span>
+        <div class="dg-box"><b>回滚</b><span>= 应用旧版本，同一路径</span></div>
+        <div class="dg-box"><b>原生模式</b><span>无热重载，一律重启</span></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="callout note"><strong>为什么公共段变了必须重启</strong>热重载走 frpc 管理 API（<code>PUT /api/config</code> + <code>GET /api/reload</code>），只重新加载代理而保持登录会话；节点、认证、user 的变化必须重建与 frps 的会话，热重载覆盖不到，见<a href="frp-engine.html">frp 引擎设计</a>。</div>
+
+  <h2>监控与告警流程</h2>
+  <p>从采样到人收到通知，共七个环节；规则、阈值与持续时长不在本文展开，见<a href="monitoring.html">监控与告警</a>。</p>
+  <table>
+    <thead><tr><th>环节</th><th>发生什么</th></tr></thead>
+    <tbody>
+      <tr><td>① 采样</td><td>engine（进程 / 登录 / 隧道，5 秒）与 worker（节点 / 本地服务 / 公网入口，30–60 秒）把指标写入 Redis 原始序列</td></tr>
+      <tr><td>② 评估</td><td>Celery beat 每 30 秒触发一次规则评估，读最新快照</td></tr>
+      <tr><td>③ 指纹去重</td><td>指纹 = 规则 code + 对象类型 + 对象 id；同一指纹已有未恢复事件时只更新，不新建</td></tr>
+      <tr><td>④ 静默检查</td><td>命中静默期（<code>fm_alert_silence</code>）的事件照记，但不发通知</td></tr>
+      <tr><td>⑤ 触发 / 恢复</td><td>条件满足写 <code>fm_alert_event</code>（firing）；条件消失自动置 resolved</td></tr>
+      <tr><td>⑥ 聚合通知</td><td>同对象 60 秒窗口聚合、每事件最小通知间隔 5 分钟，投递到通知渠道；critical 30 分钟未确认升级一次</td></tr>
+      <tr><td>⑦ 确认</td><td>人工确认只记录处理人，不停止通知；恢复通知可按规则关闭</td></tr>
+    </tbody>
+  </table>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">主路径</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-blue"><b>六层采集</b><span>engine 5s · worker 30–60s</span></div>
+        <span class="dg-h"><i>Redis 原始序列</i></span>
+        <div class="dg-box dg-c-violet"><b>评估（每 30s）</b><span>beat → 规则快照</span></div>
+        <span class="dg-h"><i>条件满足</i></span>
+        <div class="dg-box dg-c-amber"><b>触发事件</b><span>fm_alert_event · firing</span></div>
+        <span class="dg-h"><i>聚合</i></span>
+        <div class="dg-box dg-c-violet"><b>通知渠道</b><span>email / webhook / IM / 推送</span></div>
+        <span class="dg-h"><i>条件消失</i></span>
+        <div class="dg-box dg-c-green"><b>恢复 / 确认</b><span>resolved · 人工确认留痕</span></div>
+      </div></div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">去重与静默</div>
+      <div class="dg-layer-body"><div class="dg-row">
+        <div class="dg-box dg-c-amber"><b>指纹已有未恢复事件</b><span>更新 last_fired_at，不新建</span></div>
+        <div class="dg-box dg-c-amber"><b>静默命中</b><span>事件照记 · 不发通知</span></div>
+        <div class="dg-box"><b>critical 未确认 30 分钟</b><span>升级再通知一次</span></div>
+      </div></div>
+    </div>
+  </div>
+
+  <h2>登录互通与单点登出</h2>
+  <p>与 Prism 基座的登录互通（票据换身份）与单点登出（Webhook 踢下线），完整细节、失败文案与钩子实现见<a href="prism-integration.html">基座接入</a>；这里是时序骨架。</p>
+  <div class="diagram">
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-blue">登录互通</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box"><b>路由守卫</b><span>未登录且开通互通</span></div>
+          <span class="dg-h"><i>跳转</i></span>
+          <div class="dg-box dg-c-blue"><b>基座授权页</b><span>预检 → 需要时基座登录</span></div>
+          <span class="dg-h"><i>签发</i></span>
+          <div class="dg-box dg-c-blue"><b>一次性票据</b><span>tkt_ · 60 秒 · 只能用一次</span></div>
+        </div>
+        <div class="dg-v"><i>重定向回回调页</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>回调页</b><span>校验 state · 清地址栏</span></div>
+          <span class="dg-h"><i>ticket</i></span>
+          <div class="dg-box dg-c-violet"><b>POST /api/v1/sso/login/</b><span>exchange → 影子用户 → 本地角色 → JWT（含 prism_sid）</span></div>
+          <span class="dg-h"><i>回跳</i></span>
+          <div class="dg-box dg-c-green"><b>原目标页</b><span>注册菜单路由</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="dg-layer">
+      <div class="dg-tag dg-t-amber">单点登出</div>
+      <div class="dg-layer-body">
+        <div class="dg-row">
+          <div class="dg-box dg-c-amber"><b>基座踢下线 / 全端登出</b><span>会话结束</span></div>
+          <span class="dg-h"><i>Webhook</i></span>
+          <div class="dg-box dg-c-amber"><b>session.logout</b><span>HMAC 验签 · delivery 幂等</span></div>
+          <span class="dg-h"><i>写入</i></span>
+          <div class="dg-box dg-c-green"><b>sid 黑名单</b><span>Redis · TTL 24h · 即时生效</span></div>
+        </div>
+        <div class="dg-v"><i>下一个请求</i></div>
+        <div class="dg-row">
+          <div class="dg-box dg-c-violet"><b>认证类校验 sid</b><span>黑名单 / 会话失效 → 401</span></div>
+          <span class="dg-h"><i>前端</i></span>
+          <div class="dg-box dg-c-blue"><b>回登录页</b><span>重新走登录互通</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ul>
+    <li>会话校验：认证类在每次请求时校验 <code>prism_sid</code>，结果缓存 60 秒；没有 Webhook 时由它兜底（最坏延迟一个缓存周期）；</li>
+    <li>本地登出 <code>POST /api/v1/auth/logout/</code>：JWT 入黑名单 + 调 SDK 结束基座会话（尽力而为）；</li>
+    <li>可用性优先：基座不可达时已登录会话照常有效，新登录走本地账号入口。</li>
+  </ul>
+
+  <h2>启动顺序与失败场景</h2>
+  <h3>进程启动顺序</h3>
+  <table>
+    <thead><tr><th>建议顺序</th><th>进程</th><th>启动时做什么</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td><code>web</code></td><td>加载设置 → 启动基座心跳线程（60 秒，仅 web 进程启）→ 提供 REST 与 WebSocket；<strong>不碰任何 frpc 进程</strong></td></tr>
+      <tr><td>2</td><td><code>worker</code></td><td>连接 Broker，注册探测、聚合、清理、基座同步等周期任务；<strong>不碰 frpc 进程</strong></td></tr>
+      <tr><td>3</td><td><code>beat</code></td><td>单实例调度器，按计划把周期任务投进队列</td></tr>
+      <tr><td>4</td><td><code>engine</code></td><td>所有实例状态置 UNKNOWN → 扫描数据目录 PID 文件：存活进程收养、不在的按 <code>enabled</code> 重新拉起 → 写心跳键 <code>frpmgr:engine:hb</code></td></tr>
+    </tbody>
+  </table>
+  <p>顺序无硬依赖：beat 投递的任务等 worker 在场即可消费；engine 放最后只是让“部署完成”的语义最简单 —— 它一起来，中断的隧道就在恢复。web 的健康探针依赖 engine 心跳（最近 10 秒内有心跳且无 ERROR 实例 → ok，否则 degraded）。部署形态见<a href="deployment.html">部署方案</a>。</p>
+
+  <h3>失败场景清单</h3>
+  <table>
+    <thead><tr><th>场景</th><th>系统行为</th><th>用户看到什么</th></tr></thead>
+    <tbody>
+      <tr><td>engine 重启</td><td>所有实例置 UNKNOWN → 扫描 PID：存活收养，不在则按 <code>enabled</code> 重新拉起</td><td>状态短暂“未知”后恢复；被收养的隧道不中断</td></tr>
+      <tr><td>web 重启</td><td>engine 与 frpc 完全不受影响；WS 断开，前端用新票据重连</td><td>页面短暂断线后自动恢复，不丢数据</td></tr>
+      <tr><td>frpc 崩溃</td><td>CRASHED → BACKOFF 指数退避重启；稳定 10 分钟计数归零；同处连续 5 次失败 → ERROR</td><td>状态胶囊“已崩溃 / 等待重启”；<code>instance_crash_loop</code> 告警</td></tr>
+      <tr><td>节点宕机</td><td>worker 探测 <code>node_up=0</code>（连续 3 次后告警）；frpc 按 <code>loginFailExit</code> 重试或退出重启</td><td>节点红色“不可达”；实例“重连中”或反复重启；<code>node_unreachable</code> 告警</td></tr>
+      <tr><td>本地服务未启动</td><td><code>local_port_open=0</code>；frp 健康检查开启时隧道被 frps 摘除（CHECK_FAILED）</td><td>隧道可能仍“在线”但本地服务探测红色；<code>local_service_down</code> 告警</td></tr>
+      <tr><td>基座不可达</td><td>已登录会话放行（可用性优先）；登录互通暂不可用；日志回传缓冲重试；心跳停止</td><td>已登录不受影响；新用户走“本地账号登录”；基座列表显示离线</td></tr>
+      <tr><td>配置文件被手工删除</td><td>启动前 SHA-256 校验失败 → ERROR，不自动重试</td><td>实例 ERROR + 原因“文件缺失 / 被改动”；从版本原件恢复或重新导入后可启动</td></tr>
+      <tr><td>管理端口被占用</td><td>启动前检查失败 → ERROR，不自动重试</td><td>ERROR 提示端口占用；处理后在 7401–7499 池内重选端口再启动</td></tr>
+      <tr><td>派生配置不变量校验失败</td><td>拒绝启动，<code>FRP.INVARIANT_BROKEN</code> → ERROR + critical 告警；error 日志回传基座</td><td>实例 ERROR。这属于程序缺陷，需要开发介入，不是用户配置问题</td></tr>
+      <tr><td>engine 离线时点“启动”</td><td>API 照常受理（写 <code>enabled=true</code> 与审计、发布指令但无人消费；受理前是否预检引擎心跳「待确认」）；worker 判定心跳缺失报 <code>engine_offline</code></td><td>提示已受理 + 引擎离线告警；engine 恢复后对齐循环自动补启动</td></tr>
+      <tr><td>Redis 不可用</td><td>指令下发、状态发布、快照读取、beat 调度全部受阻；engine 心跳无法续期；告警评估链路自身依赖 Redis，此时可能无人能报</td><td>页面状态冻结、启停无响应；<strong>已运行的 frpc 进程继续转发不受影响</strong>；恢复后 1–2 个周期内回到正常</td></tr>
+    </tbody>
+  </table>
+
+</main>
+<script src="doc-helper.js"></script>
+</body>
+</html>
