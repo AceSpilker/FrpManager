@@ -116,7 +116,7 @@
   </table>
 
   <h2>内置告警规则</h2>
-  <p>规则存 <code>fm_alert_rule</code>（code、threshold、severity、scope、channels、notify_recover），内置以下 14 条：</p>
+  <p>规则存 <code>fm_alert_rule</code>（code、threshold、severity、scope、channels、notify_recover），内置以下 15 条：</p>
   <table>
     <thead><tr><th>code</th><th>名称</th><th>默认条件</th><th>持续</th><th>级别</th><th>自动恢复</th></tr></thead>
     <tbody>
@@ -133,6 +133,7 @@
       <tr><td><code>instance_error</code></td><td>启动失败</td><td>实例进入 ERROR（配置校验失败、程序缺失、不变量失败）</td><td>立即</td><td>critical</td><td><strong>否</strong>（需人工处理后启动）</td></tr>
       <tr><td><code>invariant_broken</code></td><td>不变量校验失败</td><td>事件 code <code>FRP.INVARIANT_BROKEN</code></td><td>立即</td><td>critical</td><td><strong>否</strong>；同时回传 error 日志到基座</td></tr>
       <tr><td><code>base_degraded</code></td><td>基座连接异常</td><td>心跳连续失败 5 分钟，或 prism 状态不可达</td><td>5 分钟</td><td>info</td><td>是</td></tr>
+      <tr><td><code>config_drift</code></td><td>配置原件变动</td><td>漂移巡检发现数据目录里的原件哈希与版本记录不一致（文件被库外修改 / 替换）</td><td>立即</td><td>warn</td><td>是（重新核对一致或导入新版本后）</td></tr>
       <tr><td><code>traffic_quota</code></td><td>流量配额</td><td>—（预留，v2 服务商适配器实现后启用）</td><td>—</td><td>—</td><td>—</td></tr>
     </tbody>
   </table>
@@ -236,6 +237,8 @@
       <tr><td><code>metrics.aggregate_hourly</code></td><td>每小时第 5 分钟</td><td>上一小时原始采样 → <code>fm_metric_hourly</code></td></tr>
       <tr><td><code>metrics.aggregate_daily</code></td><td>每日 01:05</td><td>→ <code>fm_metric_daily</code></td></tr>
       <tr><td><code>cleanup.run</code></td><td>每日 03:10</td><td>过期数据按保留期批量删除（每批 2000 行）</td></tr>
+      <tr><td><code>configs.drift_check</code></td><td>每日 04:10</td><td>对「使用中」的配置版本重算原件 SHA-256；不一致标记 <code>drift</code> 并触发 <code>config_drift</code>（见<a href="frp-engine.html">frp 引擎设计</a>）</td></tr>
+      <tr><td><code>binaries.check_update</code></td><td>每日 09:00</td><td>查询 frp 最新稳定版，供程序页与仪表盘的新版本提醒（不自动升级）</td></tr>
       <tr><td><code>frp.tasks.alerts.evaluate</code></td><td>每 30 秒</td><td>告警评估：规则匹配、事件写库、WS 推送、通知投递</td></tr>
       <tr><td><code>prism.poll_changes</code></td><td>每分钟</td><td>基座变更流水（游标拉取：人员 / 授权）</td></tr>
       <tr><td><code>prism.pull_log_policy</code></td><td>每 5 分钟</td><td>拉取基座下发的日志回传策略</td></tr>

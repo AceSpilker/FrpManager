@@ -164,6 +164,10 @@ window.P = window.P || {};
         '<div>' + icon('scan-check') + '已校验 <b>' + verified + '</b><span>· 未对照 ' + unchecked + '</span></div>' +
         '<div>' + icon('box') + '被实例引用 <b>' + usedTotal + '</b><span>个</span></div></div>';
 
+      var upd = (D.binaryUpdate && D.binaryUpdate.available && !B.some(function (b) { return b.version === D.binaryUpdate.version; })) ?
+        '<div class="notice warn" style="margin-bottom:14px"><div><b>frpc v' + esc(D.binaryUpdate.version) + ' 已发布</b>' +
+        '<di' + 'v>发布于 ' + esc(D.binaryUpdate.published) + ' · 每日自动检查 GitHub Releases；下载仍走校验入库流程，不自动升级。</di' + 'v></div>' +
+        '<button class="btn btn-xs btn-soft" data-act="download">去下载</button></div>' : '';
       var cols = [
         { title: '版本', render: function (b) { return '<div class="nw"><b>v' + esc(b.version) + '</b>' + (b.isDefault ? ' ' + tag('默认', 'tag-blue') : '') + '</div>' + (b.note ? '<span class="sub ellipsis" style="display:block;max-width:180px" title="' + esc(b.note) + '">' + esc(b.note) + '</span>' : ''); } },
         { title: '平台 / 架构', pri: 'md', render: function (b) { return '<span class="nw" style="display:inline-flex;gap:6px">' + tag(b.platform, 'tag-mono') + tag(b.arch, 'tag-mono') + '</span>'; } },
@@ -180,7 +184,7 @@ window.P = window.P || {};
         P.pageHead('frpc 程序', '多个版本并存，按实例指定。上传或下载后都会先校验再启用。',
           '<button class="btn btn-primary" data-act="upload">' + icon('upload') + '上传程序</button>' +
           '<button class="btn" data-act="download">' + icon('download') + '从 GitHub 下载</button>'),
-        strip + P.card('程序列表', P.table(cols, B, { empty: '还没有 frpc 程序，从 GitHub 下载或上传一个' }), { icon: 'package', flush: true, sub: '正在被实例使用的程序不能删除' }),
+        upd + strip + P.card('程序列表', P.table(cols, B, { empty: '还没有 frpc 程序，从 GitHub 下载或上传一个' }), { icon: 'package', flush: true, sub: '正在被实例使用的程序不能删除' }),
         'lay-auto-1fr');
 
       $$('[data-act="upload"]', el).forEach(function (b) { b.onclick = openUpload; });

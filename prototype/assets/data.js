@@ -93,7 +93,7 @@ window.P = window.P || {};
     { id: 2, name: 'yunsui-office.ini', format: 'ini', version: 1, status: 'active', iid: 2, nid: 2, tunnels: 3, updated: '2026-11-28 15:00', by: '林晓', sha: '4c81d0a97b3f2e16', size: '0.9 KB', source: 'upload', versions: [{ no: 1, time: '2026-11-28 15:00', by: '林晓', note: '服务商面板导出' }] },
     { id: 3, name: 'yunsui-cam.ini', format: 'ini', version: 2, status: 'active', iid: 3, nid: 2, tunnels: 2, updated: '2026-12-10 11:30', by: '陈默', sha: 'a02e8d7c6b5a4938', size: '0.7 KB', source: 'upload', versions: [
       { no: 2, time: '2026-12-10 11:30', by: '陈默', note: '新增 cam-hls' }, { no: 1, time: '2026-11-28 15:20', by: '林晓', note: '首次导入' }] },
-    { id: 4, name: 'lab-box.toml', format: 'toml', version: 2, status: 'active', iid: 4, nid: 4, tunnels: 2, updated: '2026-12-09 14:02', by: '陈默', sha: 'c13f9e8d7c6b5a49', size: '1.0 KB', source: 'paste', versions: [
+    { id: 4, name: 'lab-box.toml', format: 'toml', version: 2, status: 'active', drift: true, checked: '今日 04:10', iid: 4, nid: 4, tunnels: 2, updated: '2026-12-09 14:02', by: '陈默', sha: 'c13f9e8d7c6b5a49', size: '1.0 KB', source: 'paste', versions: [
       { no: 2, time: '2026-12-09 14:02', by: '陈默', note: 'token 更新（服务商重置）' }, { no: 1, time: '2026-12-01 10:15', by: '陈默', note: '首次导入' }] },
     { id: 5, name: 'yunsui-media.toml', format: 'toml', version: 1, status: 'active', iid: 5, nid: 2, tunnels: 2, updated: '2026-12-16 10:04', by: '林晓', sha: 'b81d0f6a3c9e2d47', size: '0.8 KB', source: 'upload', versions: [{ no: 1, time: '2026-12-16 10:04', by: '林晓', note: '首次导入（隧道名与服务商面板不一致，待核对）' }] },
     { id: 6, name: 'frpc-backup.toml', format: 'toml', version: 1, status: 'active', iid: 6, nid: 1, tunnels: 2, updated: '2026-12-16 10:29', by: '林晓', sha: 'e5f6a7b8c9d0e1f2', size: '0.6 KB', source: 'upload', versions: [{ no: 1, time: '2026-12-16 10:29', by: '林晓', note: '首次导入' }] },
@@ -106,8 +106,12 @@ window.P = window.P || {};
     { id: 11, name: 'draft-iot-gw.toml', format: 'toml', version: 1, status: 'invalid', iid: null, nid: null, tunnels: 0, updated: '2026-12-15 16:22', by: '周宁', sha: '9c0d1e2f3a4b5c6d', size: '0.4 KB', source: 'paste', versions: [{ no: 1, time: '2026-12-15 16:22', by: '周宁', note: '解析失败：第 14 行缺少引号' }] }
   ];
 
+  /* frpc 最新稳定版（binaries.check_update 每日检查的演示结果；提醒但不自动升级） */
+  D.binaryUpdate = { available: true, version: '0.72.2', published: '2026-12-10' };
+
   /* ---------- 事件流 ---------- */
   D.events = [
+    { id: 15, iid: 4, tid: null, time: '04:10:00', level: 'warn', kind: 'config', code: 'CONFIG_DRIFT', msg: '漂移巡检：原件 SHA-256 与版本 v2 记录不一致，文件在库外被修改' },
     { id: 1, iid: 6, tid: null, time: '10:29:54', level: 'info', kind: 'lifecycle', code: 'START', msg: '启动 frpc（v0.72.1 · 增强模式 · PID 49120）' },
     { id: 2, iid: 9, tid: null, time: '10:29:41', level: 'warn', kind: 'login', code: 'RECONNECT', msg: '与 frps 的控制连接断开，第 4 次重连中' },
     { id: 3, iid: 8, tid: null, time: '10:29:12', level: 'error', kind: 'login', code: 'NODE_UNREACHABLE', msg: 'dial tcp 203.0.113.37:4433: i/o timeout，16 秒后重试' },
@@ -184,6 +188,7 @@ window.P = window.P || {};
     { id: 5, severity: 'warn', state: 'firing', title: '隧道离线', target: 'grafana、prometheus（hk-grafana）', rule: 'tunnel_offline', since: '10:21', last: '10:29', notify: 1, detail: '实例重连中，2 条隧道离线超过 90 秒。' },
     { id: 6, severity: 'warn', state: 'acknowledged', title: '本地服务未监听', target: 'cam-rtmp（127.0.0.1:1935）', rule: 'local_service_down', since: '09:48', last: '10:29', notify: 2, ackBy: '林晓', ackNote: '推流服务周末停机，周一恢复', detail: '隧道在线，但本地 127.0.0.1:1935 连续 3 次连接被拒。' },
     { id: 7, severity: 'warn', state: 'firing', title: '节点延迟偏高', target: '云隧 · 香港 03', rule: 'node_latency', since: '09:30', last: '10:29', notify: 1, detail: '5 分钟平均延迟 326 ms（阈值 300 ms）。' },
+    { id: 11, severity: 'warn', state: 'firing', title: '配置原件变动', target: 'lab-box', rule: 'config_drift', since: '04:10', last: '04:10', notify: 1, detail: '每日巡检发现数据目录里的原件与版本 v2 记录哈希不一致；请核对文件来源，或将其作为新版本重新导入。' },
     { id: 8, severity: 'warn', state: 'resolved', title: '重连风暴', target: 'lab-box', rule: 'instance_reconnect_storm', since: '08:52', last: '09:10', notify: 2, detail: '10 分钟内重连 11 次，09:10 后恢复。' },
     { id: 9, severity: 'critical', state: 'resolved', title: '公网入口不可达', target: 'nas-web（home-nas）', rule: 'public_endpoint_down', since: '03:14', last: '03:26', notify: 2, detail: '家宽维护期间入口不可达，03:26 恢复。' },
     { id: 10, severity: 'info', state: 'resolved', title: '基座连接异常', target: 'Prism 基座', rule: 'base_degraded', since: '昨 22:40', last: '昨 22:52', notify: 1, detail: '基座升级，心跳连续失败 5 分钟；期间本地会话不受影响。' }
@@ -202,7 +207,8 @@ window.P = window.P || {};
     { id: 10, code: 'engine_offline', name: '引擎离线', desc: 'frp-engine 守护进程心跳缺失', cond: '15 秒', severity: 'critical', scope: '系统', enabled: true, channels: ['站内', '邮件', '企业微信'] },
     { id: 11, code: 'instance_error', name: '启动失败', desc: '实例因配置或程序问题无法启动', cond: '进入 ERROR 即触发', severity: 'critical', scope: '全部实例', enabled: true, channels: ['站内', '企业微信'] },
     { id: 12, code: 'invariant_broken', name: '不变量校验失败', desc: '派生配置与原件的服务端可见投影不一致', cond: '立即', severity: 'critical', scope: '系统', enabled: true, channels: ['站内', '邮件', '企业微信'] },
-    { id: 13, code: 'base_degraded', name: '基座连接异常', desc: 'Prism 基座心跳或开放接口不可达', cond: '连续 5 分钟', severity: 'info', scope: '系统', enabled: true, channels: ['站内'] }
+    { id: 13, code: 'base_degraded', name: '基座连接异常', desc: 'Prism 基座心跳或开放接口不可达', cond: '连续 5 分钟', severity: 'info', scope: '系统', enabled: true, channels: ['站内'] },
+    { id: 14, code: 'config_drift', name: '配置原件变动', desc: '漂移巡检发现库内记录与数据目录里的原件不一致', cond: '巡检发现即触发', severity: 'warn', scope: '全部配置', enabled: true, channels: ['站内', '邮件'] }
   ];
 
   D.channels = [
@@ -281,7 +287,9 @@ window.P = window.P || {};
     { id: 6, name: 'prism_mode 回传策略刷新', schedule: '每 5 分钟', last: '10:25:12', status: 'success', dur: '0.2 秒', desc: '读取基座下发的回传策略' },
     { id: 7, name: 'metrics_hourly 小时聚合', schedule: '每小时 :05', last: '10:05:00', status: 'success', dur: '2.1 秒', desc: '原始采样 → 小时聚合' },
     { id: 8, name: 'metrics_daily 日聚合', schedule: '每日 01:05', last: '今日 01:05', status: 'success', dur: '4.8 秒', desc: '小时聚合 → 日聚合' },
-    { id: 9, name: 'cleanup 数据清理', schedule: '每日 03:10', last: '今日 03:10', status: 'success', dur: '6.3 秒', desc: '按保留期清理事件、日志、指标' }
+    { id: 9, name: 'cleanup 数据清理', schedule: '每日 03:10', last: '今日 03:10', status: 'success', dur: '6.3 秒', desc: '按保留期清理事件、日志、指标' },
+    { id: 10, name: 'drift_check 原件漂移巡检', schedule: '每日 04:10', last: '今日 04:10', status: 'success', dur: '1.2 秒', desc: '使用中的配置重算原件哈希；不一致触发告警' },
+    { id: 11, name: 'check_update frpc 新版本检查', schedule: '每日 09:00', last: '今日 09:00', status: 'success', dur: '0.9 秒', desc: '查询 frp 最新稳定版，供程序页与仪表盘提醒' }
   ];
 
   /* ---------- 基座接入状态 ---------- */

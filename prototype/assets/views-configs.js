@@ -158,7 +158,7 @@ window.P = window.P || {};
             { title: '隧道数', width: '72px', cls: 'r', render: function (c) { return '<b class="num">' + c.tunnels + '</b>'; } },
             { title: '关联实例', pri: 'lg', render: function (c) { var i = c.iid ? P.inst(c.iid) : null; return i ? '<b style="white-space:nowrap">' + esc(i.name) + '</b>' : '<span class="muted">—</span>'; } },
             { title: '节点', pri: 'lg', render: function (c) { var n2 = c.nid ? P.node(c.nid) : null; return n2 ? '<span style="white-space:nowrap">' + esc(n2.name) + '</span>' : '<span class="muted">—</span>'; } },
-            { title: '状态', width: '98px', render: function (c) { return P.pill(P.M.CFG, c.status); } },
+            { title: '状态', width: '168px', render: function (c) { return P.pill(P.M.CFG, c.status) + (c.drift ? ' <span class="tag tag-amber" title="原件与版本记录的哈希不一致">原件变动</span>' : ''); } },
             { title: '导入人', pri: 'md', render: function (c) { return esc(c.by); } },
             { title: '', width: '216px', render: function () { return P.rowActions([{ act: 'view', icon: 'eye', text: '查看' }, { act: 'newver', icon: 'upload', text: '导入新版本' }, { act: 'cmp', icon: 'git-branch', text: '', tip: '比较版本' }, { act: 'export', icon: 'download', text: '', tip: '导出原件' }]); } }
           ];
@@ -376,6 +376,7 @@ window.P = window.P || {};
 
       /* ---- 页头 ---- */
       var actions =
+        '<button class="btn" id="cfgRescan">' + icon('scan-check') + '重新核对</button>' +
         '<button class="btn" id="cfgExport">' + icon('download') + '导出</button>' +
         '<button class="btn" id="cfgNewVer">' + icon('upload') + '导入新版本</button>' +
         (i ? '<button class="btn btn-primary" id="cfgApply">' + icon('play') + '应用到实例</button>' : '');
@@ -386,7 +387,8 @@ window.P = window.P || {};
 
       /* ---- 顶部细条 ---- */
       var strip;
-      if (c.status === 'invalid') strip = P.notice('danger', '语法解析失败', '第 14 行缺少引号（字符串未闭合）—— 修复后可重新预检；原件已按原样存档。');
+      if (c.drift) strip = P.notice('warn', '检测到原件变动', '每日巡检（' + esc(c.checked || '今日 04:10') + '）发现数据目录里的文件与版本 v' + c.version + ' 记录的哈希不一致。请确认改动来源：把当前文件作为新版本重新导入，或恢复原文件后重新核对。');
+      else if (c.status === 'invalid') strip = P.notice('danger', '语法解析失败', '第 14 行缺少引号（字符串未闭合）—— 修复后可重新预检；原件已按原样存档。');
       else if (c.status === 'archived') strip = P.notice('info', '已归档', '不再关联运行实例；原件保留在库中，可随时导出或恢复。');
       else if (i && i.mode === 'enhanced') strip = P.notice('success', '不变量校验通过', '原件与派生配置的服务端投影深度相等 · 全名 ' + P.tunnelsOf(i.id).length + ' 个、顺序一致 · [[proxies]] 段 0 处变更');
       else if (i) strip = P.notice('info', '原生模式运行', '原件直接交给 frpc，一个字节都不动；隧道身份天然不变，状态由日志推断。');
@@ -457,6 +459,7 @@ window.P = window.P || {};
           ['格式', '<span class="tag tag-mono">' + c.format.toUpperCase() + '</span>'],
           ['大小', esc(c.size)],
           ['SHA-256', P.addr(c.sha)],
+          ['原件核对', c.drift ? '<span class="tag tag-amber">发现变动</span> · ' + esc(c.checked || '今日 04:10') : esc(c.checked || '今日 04:10') + ' · 一致'],
           ['来源', SRC[c.source] || esc(c.source)],
           ['当前版本', '<b class="num">v' + c.version + '</b>'],
           ['更新', esc(c.by) + ' · ' + esc(c.updated)]
@@ -470,6 +473,7 @@ window.P = window.P || {};
           { level: 'info', title: '敏感信息识别', msg: 'auth.token 已识别并打码' }
         ];
         var out = [{ level: 'pass', title: 'frpc verify', msg: 'v' + ver + ' · 退出码 0' }];
+        out.push(c.drift ? { level: 'fail', title: '原件核对', msg: 'SHA-256 与版本记录不一致 —— 文件在库外被修改' } : { level: 'pass', title: '原件核对', msg: 'SHA-256 与版本记录一致 · ' + esc(c.checked || '今日 04:10') + ' 巡检' });
         if (i && i.mode === 'enhanced') out.push({ level: 'pass', title: '不变量校验', msg: '原件与派生配置的服务端投影深度相等 · 全名 ' + P.tunnelsOf(i.id).length + ' 个一致' });
         else out.push({ level: 'info', title: '不变量校验', msg: i ? '原生模式：不生成派生配置，无需比对' : '未关联实例，暂不执行' });
         out.push({ level: 'pass', title: '附件完整性', msg: 'includes / 证书路径均在数据目录内' });
@@ -553,6 +557,10 @@ window.P = window.P || {};
 
       var ex = $('#cfgExport', el);
       if (ex) ex.onclick = function () { P.toast('success', '已导出', esc(c.name) + ' · v' + c.version + '（含版本历史）'); };
+      var rs = $('#cfgRescan', el);
+      if (rs) rs.onclick = function () {
+        P.simulate([{ label: '读取数据目录里的原件' }, { label: '重算 SHA-256' }, { label: '与版本记录比对' }], { title: '正在核对原件 · ' + esc(c.name), failAt: c.drift ? 2 : null, failText: '哈希不一致：文件在库外被修改。请把当前文件作为新版本重新导入，或恢复原件后重试。', doneText: 'SHA-256 与版本记录一致，无漂移。' });
+      };
       var nv = $('#cfgNewVer', el);
       if (nv) nv.onclick = function () { importNewVersion(c); };
       var ap = $('#cfgApply', el);

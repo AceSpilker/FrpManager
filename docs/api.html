@@ -23,6 +23,7 @@
       <tr><td>参数校验</td><td>HTTP 200 + <code>code=422</code>、<code>msgCode=SYS.PARAM_INVALID</code>，<code>data.errors=[{field, msgCode}]</code></td></tr>
       <tr><td>链路</td><td>请求头 <code>X-Trace-Id</code>（16 位十六进制）贯穿应用日志、审计日志与基座回传</td></tr>
       <tr><td>写操作</td><td>全部经过审计中间件：本地落 <code>fm_operation_log</code> 并回传基座；需要权限串 <code>模块:资源:动作</code></td></tr>
+      <tr><td>并发保护</td><td>实例等可编辑对象带行版本号 <code>rev</code>；PATCH 必须回带读取时的 <code>rev</code>，不一致返回 409 <code>COMMON.STALE_WRITE</code>（<code>data.rev</code> 为最新值，前端提示刷新后重试）</td></tr>
       <tr><td>时间</td><td><code>YYYY-MM-DD HH:mm:ss</code>（本地时区，默认东八区）</td></tr>
       <tr><td>字段命名</td><td>登录类接口沿用基座前端习惯用 camelCase（<code>token / refreshToken / userName</code>），业务接口用 snake_case</td></tr>
     </tbody>
@@ -65,14 +66,14 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/instances/</code></td><td>list</td><td>筛选：<code>keyword / state / node_id / run_mode / tag</code>；每行附运行时快照</td></tr>
       <tr><td>POST</td><td><code>/instances/</code></td><td>create</td><td>由配置版本创建实例 <code>{name, config_version_id, binary_id, run_mode, enabled, tags}</code></td></tr>
       <tr><td>GET</td><td><code>/instances/{id}/</code></td><td>view</td><td>详情（含运行时快照、隧道统计、最近事件）</td></tr>
-      <tr><td>PATCH</td><td><code>/instances/{id}/</code></td><td>update</td><td>名称、标签、备注、<code>run_mode</code>、<code>binary_id</code>、<code>config_version_id</code>、叠加项 <code>overlay</code></td></tr>
+      <tr><td>PATCH</td><td><code>/instances/{id}/</code></td><td>update</td><td>名称、标签、备注、<code>run_mode</code>、<code>binary_id</code>、<code>config_version_id</code>、叠加项 <code>overlay</code>；请求须带 <code>rev</code>（并发保护，见通用约定）</td></tr>
       <tr><td>DELETE</td><td><code>/instances/{id}/</code></td><td>delete</td><td>运行中不可删（先停止）；逻辑删除，配置保留</td></tr>
       <tr><td>POST</td><td><code>/instances/{id}/start/</code></td><td>start</td><td>置 <code>enabled=true</code> 并唤醒 engine；立即返回 <code>{accepted: true}</code>，结果靠状态推送</td></tr>
       <tr><td>POST</td><td><code>/instances/{id}/stop/</code></td><td>stop</td><td>置 <code>enabled=false</code></td></tr>
       <tr><td>POST</td><td><code>/instances/{id}/restart/</code></td><td>restart</td><td>保持 <code>enabled</code>，清零退避后重启</td></tr>
       <tr><td>POST</td><td><code>/instances/{id}/reload/</code></td><td>reload</td><td>热重载（仅增强模式；公共段有变化返回 <code>FRP.RELOAD_NEED_RESTART</code>）</td></tr>
       <tr><td>GET</td><td><code>/instances/{id}/status/</code></td><td>view</td><td>运行时快照：状态、登录、PID、资源、各隧道状态</td></tr>
-      <tr><td>GET</td><td><code>/instances/{id}/events/</code></td><td>view</td><td>事件流，筛选 <code>kind / level / since</code></td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/events/</code></td><td>view</td><td>事件流，筛选 <code>kind / level / since</code>；<code>export=1</code> 下载</td></tr>
       <tr><td>GET</td><td><code>/instances/{id}/logs/</code></td><td><code>frp:log:view</code></td><td>日志行，筛选 <code>level / keyword / since / before</code>；<code>export=1</code> 下载</td></tr>
     </tbody>
   </table>
@@ -88,7 +89,8 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/configs/{id}/</code></td><td>view</td><td>家族详情 + 版本列表</td></tr>
       <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/raw/</code></td><td>view</td><td>原件文本（敏感值打码）；<code>?reveal=1</code> 需 <code>reveal</code> 权限并写审计</td></tr>
       <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/derived/</code></td><td>view</td><td>派生配置文本与差异（只含 <code>[webServer]</code>、<code>[log]</code> 等本地键的变更）</td></tr>
-      <tr><td>GET</td><td><code>/configs/{id}/versions/{vid}/verify/</code></td><td>view</td><td>用指定程序执行 <code>frpc verify</code> 与不变量校验，返回结果</td></tr>
+      <tr><td>POST</td><td><code>/configs/{id}/versions/{vid}/verify/</code></td><td>view</td><td>用指定程序执行 <code>frpc verify</code> 与不变量校验，返回结果（会运行校验子进程，有副作用，故用 POST）</td></tr>
+      <tr><td>POST</td><td><code>/configs/{id}/rescan/</code></td><td>view</td><td>立即核对在用版本的原件哈希（漂移检测，见<a href="frp-engine.html">frp 引擎设计</a>），返回是否变动与上次核对时间</td></tr>
       <tr><td>GET</td><td><code>/configs/{id}/diff/</code></td><td>view</td><td>任意两个版本差异：<code>?from=&amp;to=</code>（默认上一版 → 当前版）</td></tr>
       <tr><td>POST</td><td><code>/configs/{id}/apply/</code></td><td>edit</td><td>把某版本应用到实例：<code>{version_id, instance_id, strategy: "reload" | "restart"}</code>；回滚即把旧版本 apply</td></tr>
       <tr><td>GET</td><td><code>/configs/{id}/export/</code></td><td>export</td><td>下载原件（附件打包为 zip）</td></tr>
@@ -106,11 +108,13 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/nodes/</code></td><td>list</td><td>节点列表 + 最新延迟与状态</td></tr>
       <tr><td>GET</td><td><code>/nodes/{id}/</code></td><td>view</td><td>详情：实例、隧道、地理信息</td></tr>
       <tr><td>POST</td><td><code>/nodes/{id}/probe/</code></td><td>probe</td><td>立即探测</td></tr>
+      <tr><td>POST</td><td><code>/nodes/probe/</code></td><td>probe</td><td>批量立即探测：<code>{ids: []}</code>（空数组 = 全部节点）</td></tr>
       <tr><td>PATCH</td><td><code>/nodes/{id}/</code></td><td>update</td><td>名称、服务商、备注、到期日、自建 dashboard 信息</td></tr>
       <tr><td>GET</td><td><code>/binaries/</code></td><td><code>frp:binary:manage</code></td><td>程序列表</td></tr>
       <tr><td>POST</td><td><code>/binaries/upload/</code></td><td>manage</td><td>上传程序（压缩包或单个可执行文件）</td></tr>
       <tr><td>POST</td><td><code>/binaries/download/</code></td><td>manage</td><td><code>{version, mirror}</code> → 后台任务 id，进度经 WebSocket 推送</td></tr>
       <tr><td>POST</td><td><code>/binaries/{id}/verify/</code></td><td>manage</td><td>重新计算哈希并执行 <code>frpc -v</code></td></tr>
+      <tr><td>POST</td><td><code>/binaries/check-update/</code></td><td>manage</td><td>立即查询 frp 最新稳定版（GitHub Releases，可走镜像）并写入设置；每日定时任务同名，结果经 <code>/monitor/overview/</code> 的 <code>frpcLatest</code> 字段与程序页横幅展示</td></tr>
       <tr><td>POST</td><td><code>/binaries/{id}/set-default/</code></td><td>manage</td><td>设为默认</td></tr>
       <tr><td>DELETE</td><td><code>/binaries/{id}/</code></td><td>manage</td><td>被实例使用时不可删</td></tr>
     </tbody>
@@ -147,6 +151,7 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/audit/operations/</code></td><td>audit:list</td><td>筛选：<code>username / module / action / ok / since</code></td></tr>
       <tr><td>GET</td><td><code>/audit/operations/{id}/</code></td><td>audit:list</td><td>单条详情（参数已打码）</td></tr>
       <tr><td>GET</td><td><code>/audit/logins/</code></td><td>audit:list</td><td>登录日志</td></tr>
+      <tr><td>GET</td><td><code>/audit/operations/export/</code></td><td>audit:list</td><td>按当前筛选导出 CSV（≤ 5000 行）；导出动作本身写审计</td></tr>
       <tr><td>GET / PATCH</td><td><code>/settings/</code></td><td>setting:view / manage</td><td>参数按分组返回；PATCH 需带分组</td></tr>
       <tr><td>GET</td><td><code>/settings/jobs/</code></td><td>setting:view</td><td>周期任务及最近执行</td></tr>
       <tr><td>GET</td><td><code>/prism/status/</code></td><td>setting:view</td><td>基座接入状态：连接、心跳、登录互通、回传策略、回传统计、最近同步</td></tr>
@@ -183,6 +188,7 @@ frp:setting:view manage</code></pre>
       <tr><td><code>AUTH.NO_PERMISSION</code></td><td>403</td><td>缺少权限串</td></tr>
       <tr><td><code>AUTH.SSO_*</code></td><td>401 / 403 / 503</td><td>登录互通各失败原因，见<a href="prism-integration.html">基座接入</a></td></tr>
       <tr><td><code>SYS.PARAM_INVALID</code></td><td>200 / 422</td><td>参数校验失败</td></tr>
+      <tr><td><code>COMMON.STALE_WRITE</code></td><td>409 / 409</td><td>并发修改冲突：对象已被他人更新（<code>data.rev</code> 返回最新行版本号）</td></tr>
       <tr><td><code>FRP.CONFIG_PARSE_FAILED</code></td><td>200 / 4101</td><td>配置语法错误（<code>data</code> 带行列号，不回显内容）</td></tr>
       <tr><td><code>FRP.CONFIG_INVALID</code></td><td>200 / 4102</td><td>配置校验不通过（缺必填字段、<code>frpc verify</code> 失败）</td></tr>
       <tr><td><code>FRP.INVARIANT_BROKEN</code></td><td>200 / 4103</td><td>不变量校验失败，拒绝启动（程序缺陷，同时告警）</td></tr>

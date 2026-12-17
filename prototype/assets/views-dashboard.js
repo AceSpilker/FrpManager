@@ -90,6 +90,7 @@ window.P = window.P || {};
       var base = P.card('运行环境', '<div style="display:grid;gap:8px">' +
         P.lamp('ok', 'frp-engine 守护进程', '心跳正常 · 托管 ' + I.length + ' 个实例') +
         P.lamp('ok', '基座 Prism · 心跳', D.prism.base + ' · 最近 ' + D.prism.heartbeat) +
+        (D.binaryUpdate && D.binaryUpdate.available ? P.lamp('warn', 'frpc 新版本 v' + P.esc(D.binaryUpdate.version) + ' 可用', '发布于 ' + P.esc(D.binaryUpdate.published) + ' · 程序库可下载，不自动升级') : '') +
         P.lamp('ok', '日志回传基座', '策略 ' + D.prism.shipper.mode + ' · 已发送 ' + D.prism.shipper.sent + ' 条 · 失败 ' + D.prism.shipper.failed) +
         P.lamp('ok', '人员同步', '最近 ' + D.prism.lastSync + ' · 成员 ' + D.members.length + ' 人') + '</div>' +
         '<div class="kv cols-1" style="grid-template-columns:1fr;margin-top:12px">' + P.kv([['登录互通', '已开通'], ['frpc 程序', D.binaries.filter(function (b) { return b.isDefault; })[0].version + ' 默认'], ['数据目录', './var']]) + '</div>',

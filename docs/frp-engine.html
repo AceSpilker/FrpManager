@@ -83,6 +83,7 @@
     <li>导入时写入 <code>var/configs/&lt;config_id&gt;/v&lt;n&gt;/original.&lt;ext&gt;</code>，内容与用户提交的逐字节一致，权限 0600，记录 SHA-256；</li>
     <li>压缩包导入时保留内部目录结构到同目录 <code>files/</code>，证书、私钥、<code>includes</code> 引用的子配置都能按相对路径找到；</li>
     <li>原件<strong>永不修改</strong>。服务商下发了新文件就是新版本（<code>v&lt;n+1&gt;</code>），旧版本保留用于对比与回滚。</li>
+  <li><strong>漂移检测</strong>。数据目录里的原件可能被库外改动（人工编辑、同步盘覆盖）。启动前检查必查哈希之外，worker 每日 04:10 对「使用中」的版本重算 SHA-256：不一致即置 <code>fm_config_version.drift=1</code>、写 <code>CONFIG_DRIFT</code> 事件并触发内置告警 <code>config_drift</code>。配置详情页显示「原件核对」状态并可手动<strong>重新核对</strong>（<code>POST /configs/{id}/rescan/</code>）；处理二选一：把改过的文件作为新版本重新导入，或恢复原文件后核对自动归零。</li>
   </ul>
 
   <h3>解析与中间表示</h3>
@@ -299,6 +300,7 @@
     </tbody>
   </table>
   <h3>版本匹配</h3>
+  <p><strong>新版本提醒</strong>：worker 每日 09:00 查询 frp 的 GitHub Releases 最新稳定版（可走镜像），结果存 <code>fm_setting</code>（<code>binary.latestStable</code>），API 为 <code>POST /binaries/check-update/</code>。有新版本时程序页与仪表盘显示“vX 可用 · 去下载”提示条；<strong>不自动升级</strong>——下载仍走同一套校验入库流程，切换前先在预检里用新程序跑 <code>frpc verify</code>。</p>
   <p>配置格式族与程序版本需要匹配：TOML / YAML / JSON（camelCase 键）对应新版 frpc；INI 对应旧版或仍兼容 INI 的版本。预检时用“选定的程序 + 这份配置”跑一次 <code>frpc verify</code> 作为最终裁决，而不是单看版本号。每个实例固定使用一个程序（<code>binary_id</code>），默认取程序库里标记为默认的那个；删除正在被实例使用的程序会被拒绝。</p>
 
   <h2>引擎的安全边界</h2>

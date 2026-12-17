@@ -19,7 +19,8 @@
     <li>每张表带五个基础字段：<code>del_flag</code>（逻辑删除）、<code>create_by</code>、<code>create_time</code>、<code>update_by</code>、<code>update_time</code>；时间存本地秒级，<code>USE_TZ=False</code>；</li>
     <li>业务数据一律逻辑删除；运行时态表（事件、指标、日志）按保留期物理清理；</li>
     <li>表前缀 <code>fm_</code>；布尔用 <code>tinyint(1)</code>；枚举用 <code>varchar(16)</code> 存编码（可读、便于排查），不用魔法数字；</li>
-    <li>JSON 字段用 MySQL <code>json</code> 类型；含敏感信息的列（口令、token）存 AES-256-GCM 密文，列名以 <code>_enc</code> 结尾。</li>
+    <li>JSON 字段用 MySQL <code>json</code> 类型；含敏感信息的列（口令、token）存 AES-256-GCM 密文，列名以 <code>_enc</code> 结尾；</li>
+    <li><strong>唯一键与逻辑删除</strong>：MySQL 没有部分唯一索引，软删行会一直占用唯一键。约定<strong>删除时改写唯一列</strong>——置 <code>del_flag=1</code> 的同时把唯一列的值追加 <code>#del&lt;主键&gt;</code>（用户名、配置名、节点 host:port 等），读侧永远按 <code>del_flag=0</code> 过滤，展示不受影响；<code>fm_config_version</code> 的版本链随配置删除时整链物理删除，不做改写。</li>
   </ul>
   <p>下文字段表省略五个基础字段。</p>
 
@@ -134,6 +135,7 @@
       <tr><td>summary</td><td>json</td><td>解析摘要：公共段概览、隧道数与类型、全名列表（供预检与对比）</td></tr>
       <tr><td>token_enc / has_token</td><td>text / tinyint(1)</td><td>识别到的 <code>auth.token</code> 密文（用于打码显示与一致性比对）</td></tr>
       <tr><td>diff_summary</td><td>json</td><td>相对上一版本的变更摘要（新增 / 删除 / 修改的隧道）</td></tr>
+      <tr><td>drift / checked_at</td><td>tinyint(1) / datetime</td><td>原件漂移标记与最近核对时间：worker 每日重算数据目录里的原件 SHA-256 与本表记录比对（见<a href="frp-engine.html">frp 引擎设计</a> · 漂移检测）</td></tr>
     </tbody>
   </table>
 
@@ -154,6 +156,8 @@
       <tr><td>admin_port / admin_user / admin_pass_enc</td><td>int / varchar(32) / text</td><td>管理 API（增强模式），端口取自 7401–7499</td></tr>
       <tr><td>overlay</td><td>json</td><td>叠加项：<code>{"logLevel": "", "loginFailExit": null}</code>（空值 = 沿用原件）</td></tr>
       <tr><td>tags / note</td><td>json / varchar(255)</td><td>标签、备注</td></tr>
+      <tr><td>rev</td><td>int</td><td>行版本号，每次修改 +1；PATCH 请求必须回带，用于并发编辑保护（见<a href="api.html">API 接口</a> · 通用约定）</td></tr>
+      <tr><td>runner</td><td>varchar(32) NULL</td><td>执行节点标识；空 = FrpManager 本机。首版单机，字段为多主机执行节点扩展预留（概览 N3）</td></tr>
     </tbody>
   </table>
   <p>索引：<code>node_id</code>、<code>state</code>、<code>enabled</code>。</p>
@@ -202,7 +206,7 @@
   <p><code>name</code>（UK）、<code>code</code>（内置规则键，见<a href="monitoring.html">监控与告警</a>）、<code>enabled</code>、<code>scope</code>（json：全部或指定的实例 / 隧道 / 节点 id）、<code>threshold</code>（json：阈值与连续时长）、<code>severity</code>（<code>critical / warn / info</code>）、<code>channels</code>（json：通知渠道 id）、<code>notify_recover</code>（恢复时是否通知）、<code>remark</code>。</p>
 
   <h3>fm_alert_event · 告警事件</h3>
-  <p><code>rule_id</code>、<code>fingerprint</code>（规则 + 对象，同一指纹同时只有一条未恢复事件）、<code>severity</code>、<code>state</code>（<code>firing / acknowledged / resolved</code>）、<code>title</code>、<code>detail</code>、<code>target_type / target_id</code>、<code>first_fired_at / last_fired_at / resolved_at</code>、<code>ack_by / ack_at / ack_note</code>、<code>notify_count / last_notified_at</code>。索引 (state, severity)、(fingerprint, state)。</p>
+  <p><code>rule_id</code>、<code>fingerprint</code>（规则 + 对象，同一指纹同时只有一条未恢复事件）、<code>severity</code>、<code>state</code>（<code>firing / acknowledged / resolved</code>）、<code>title</code>、<code>detail</code>、<code>target_type / target_id</code>、<code>first_fired_at / last_fired_at / resolved_at</code>、<code>ack_by / ack_at / ack_note</code>、<code>notify_count / last_notified_at</code>。索引 (state, severity)、(fingerprint, state)。<code>fingerprint</code> <strong>不与 <code>state</code> 做数据库唯一约束</strong>——同一指纹恢复后还会再次触发，唯一键会挡住第二轮；「同一指纹同时只有一条未恢复」由评估器在互斥锁内保证，这两列只是查询索引。</p>
 
   <h3>fm_alert_silence · 静默</h3>
   <p><code>match</code>（json：对象类型与 id、可选的规则 code）、<code>until</code>、<code>created_by</code>、<code>note</code>。</p>
