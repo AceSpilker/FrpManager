@@ -1,0 +1,79 @@
+import { request } from '@/utils/request'
+import type { Envelope } from '@/types/api'
+
+export interface CheckItem { key: string; level: 'pass' | 'warn' | 'fail' | 'info'; msg: string }
+export interface ParsedTunnel { kind: string; name: string; fullName: string; type: string; local: string; remote: string }
+export interface ParseResult {
+  checks: CheckItem[]
+  format: string
+  common: Record<string, unknown>
+  tunnels: ParsedTunnel[]
+  identityNames: string[]
+  staged: { filename: string; contentBase64: string }
+}
+
+export const parseConfig = (payload: { filename: string; content?: string; contentBase64?: string; url?: string; probes?: boolean }) =>
+  request<ParseResult>({ url: 'configs/parse/', method: 'POST', data: payload, silent: true })
+
+export const createConfig = (payload: Record<string, unknown>) =>
+  request<{ configId: number; versionNo: number; instanceId: number | null; checks: CheckItem[] }>({
+    url: 'configs/', method: 'POST', data: payload, silent: true,
+  })
+
+export interface ConfigRow {
+  id: number; name: string; format: string; versionNo: number | null; sha256: string
+  tunnels: number; instanceName: string | null; nodeName: string | null
+  status: string; drift: boolean; updated: string; by: string
+}
+export const listConfigs = () => request<ConfigRow[]>({ url: 'configs/', method: 'GET' })
+
+export interface ConfigVersionRow { no: number; sha256: string; size: number; source: string; tunnels: number; drift: boolean; time: string; by: string }
+export interface ConfigDetail {
+  id: number; name: string; format: string; status: string; nodeName: string | null
+  currentVersion: number | null; versions: ConfigVersionRow[]
+  instance: { id: number; name: string; runMode: string } | null
+  checkedAt: string | null; drift: boolean
+}
+export const configDetail = (id: number | string) => request<ConfigDetail>({ url: `configs/${id}/`, method: 'GET' })
+
+export const rawText = (id: number | string, vid: number, reveal = false) =>
+  request<{ text: string; masked: boolean; sha256: string; format: string }>({
+    url: `configs/${id}/versions/${vid}/raw/`, method: 'GET', params: reveal ? { reveal: 1 } : {},
+  })
+
+export const derivedText = (id: number | string, vid: number) =>
+  request<{ text: string | null; reason?: string; diffLines?: { kind: string; text: string }[]; addCount?: number; delCount?: number }>({
+    url: `configs/${id}/versions/${vid}/derived/`, method: 'GET',
+  })
+
+export const diffConfig = (id: number | string, from?: number, to?: number) =>
+  request<{ from: number; to: number; lines: { kind: string; text: string }[] }>({
+    url: `configs/${id}/diff/`, method: 'GET', params: { from, to },
+  })
+
+export const rescanConfig = (id: number | string) =>
+  request<{ drift: boolean; checkedAt: string }>({ url: `configs/${id}/rescan/`, method: 'POST' })
+
+export const applyConfig = (id: number | string, payload: { versionNo: number; strategy: string }) =>
+  request<{ instanceId: number; versionNo: number; tunnels: number }>({ url: `configs/${id}/apply/`, method: 'POST', data: payload })
+
+export interface InstanceRow {
+  id: number; name: string; state: string; loginState: string; enabled: boolean
+  runMode: string; rev: number; configName: string | null; nodeName: string | null
+  tunnelsTotal: number; tunnelsOnline: number; binaryVersion: string | null
+}
+export const listInstances = () => request<InstanceRow[]>({ url: 'instances/', method: 'GET' })
+export const startInstance = (id: number) => request<unknown>({ url: `instances/${id}/start/`, method: 'POST', silent: true })
+export const stopInstance = (id: number) => request<unknown>({ url: `instances/${id}/stop/`, method: 'POST', silent: true })
+
+export interface BinaryRow {
+  id: number; version: string; platform: string; arch: string; source: string; provider: string
+  size: number; sha256: string; status: string; isDefault: boolean; used: number; time: string
+}
+export const listBinaries = () => request<BinaryRow[]>({ url: 'binaries/', method: 'GET' })
+export const uploadBinary = (formData: FormData) =>
+  request<{ id: number; version: string; sha256: string }>({ url: 'binaries/upload/', method: 'POST', data: formData })
+export const setDefaultBinary = (id: number) =>
+  request<{ id: number; version: string }>({ url: `binaries/${id}/set-default/`, method: 'POST' })
+
+export type { Envelope }

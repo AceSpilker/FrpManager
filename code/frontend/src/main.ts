@@ -1,15 +1,10 @@
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 
-import ElementPlus from 'element-plus'
-import 'element-plus/dist/index.css'
-
 import App from './App.vue'
 import router from './router'
 import './styles/main.css'
 
-const app = createApp(App)
-app.use(createPinia())
-app.use(router)
-app.use(ElementPlus)
-app.mount('#app')
+// 视觉完全由原型的 prototype.css / frp.css + Element 覆盖层（el.css / ep-overrides.css）提供；
+// 表单控件用原型同款原生类（finput / fselect / switch / cbx），与原型像素一致。
+createApp(App).use(createPinia()).use(router).mount('#app')

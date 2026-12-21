@@ -20,4 +20,5 @@ urlpatterns = [
     path("api/v1/auth/", include("apps.system.urls")),
     path("api/v1/sso/", include("apps.prism.urls")),
     path("api/v1/", include("apps.common.urls")),   # healthz / readyz
+    path("api/v1/", include("apps.frp.urls")),
 ]

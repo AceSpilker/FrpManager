@@ -1,22 +1,20 @@
 <template>
-  <div class="center">
-    <el-card class="card">
-      <template v-if="state === 'loading'"><el-icon class="spin is-loading"><Loading /></el-icon><p>正在使用基座账号登录，请稍候…</p></template>
+  <div class="login"><div class="login-form-side" style="width:100%">
+    <div class="login-card" style="text-align:center">
+      <template v-if="state === 'loading'"><p>正在使用基座账号登录，请稍候…</p></template>
       <template v-else>
         <p>{{ errText }}</p>
-        <el-space>
-          <el-button @click="retry">重试登录互通</el-button>
-          <el-button type="primary" @click="router.push('/login?local=1')">使用本地账号登录</el-button>
-        </el-space>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:10px">
+          <button class="btn" @click="run">重试登录互通</button>
+          <button class="btn btn-primary" @click="$router.push('/login?local=1')">使用本地账号登录</button>
+        </div>
       </template>
-    </el-card>
-  </div>
+    </div>
+  </div></div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Loading } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 
 import { consumeTicket } from '@/sso/prism'
@@ -32,20 +30,11 @@ async function run() {
   try {
     const ticket = await consumeTicket()
     await store.loginByPrism(ticket)
-    ElMessage.success('登录成功')
     router.push('/dashboard')
   } catch (err) {
     state.value = 'error'
     errText.value = (err as Error).message || '登录未完成'
   }
 }
-
 onMounted(run)
-const retry = run
 </script>
-
-<style scoped>
-.center { height: 100%; display: grid; place-items: center; }
-.card { width: 420px; text-align: center; padding: 10px; }
-.spin { font-size: 28px; color: var(--p); }
-</style>

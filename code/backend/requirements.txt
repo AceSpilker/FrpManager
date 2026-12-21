@@ -9,3 +9,4 @@ PyMySQL>=1.1
 cryptography>=42
 gunicorn>=21
 # prism-open 不走 PyPI：pip install -e /Users/mrlin/ZCodeProject/BasicFramework/sdk/python
+PyYAML>=6

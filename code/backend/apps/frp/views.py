@@ -1,0 +1,529 @@
+"""frp 业务域 API（M1 子集，路由见 docs/api.html）。"""
+import base64
+import json
+
+from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes
+
+from apps.common.exceptions import BizError
+from apps.common.permissions import HasPerm
+from apps.common.responses import ok
+from .models import Binary, Config, ConfigVersion, Instance, InstanceEvent, Tunnel
+from .services import derived as derived_mod
+from .services import fetch as fetch_mod
+from .services import parsers as parsers_mod
+from .services import storage as storage_mod
+from .models import Node, Tunnel
+from .services import checks as checks_mod
+from .services.import_flow import import_config, mask_text, rebuild_tunnels, summary_of
+
+
+# ---------- helpers ----------
+def _body(request):
+    return request.data if isinstance(request.data, dict) else {}
+
+
+def _mask_or_reveal(version: ConfigVersion, reveal: bool) -> tuple[str, bool]:
+    content = storage_mod.read_original(version.path)
+    text = content.decode("utf-8", errors="replace")
+    if reveal:
+        from apps.system.models import OperationLog
+
+        OperationLog.record(user=None, method="GET", path=f"/configs/{version.config_id}/versions/{version.version_no}/raw/",
+                            ok=True, code=0, params={"reveal": True, "version": version.id}, target=f"cfg:{version.config_id} v{version.version_no}")
+        return text, False
+    parsed = parsers_mod.parse_any(f"x.{version.config.format}", text)
+    return mask_text(text, parsed), True
+
+
+# ---------- 配置：解析 / 导入 ----------
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:config:import")])
+def parse(request):
+    body = _body(request)
+    filename = body.get("filename") or "config.toml"
+    if request.FILES.get("file"):
+        up = request.FILES["file"]
+        filename = up.name or filename
+        content = up.read()
+    elif body.get("contentBase64"):
+        try:
+            content = base64.b64decode(body["contentBase64"])
+        except Exception:
+            raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "contentBase64", "msgCode": "base64 不合法"}]})
+    elif "content" in body:
+        content = str(body["content"]).encode("utf-8")
+    elif body.get("url"):
+        try:
+            content = fetch_mod.fetch_url(str(body["url"]))
+        except fetch_mod.FetchError as exc:
+            raise BizError("FRP.UPLOAD_INVALID", 4110, {"detail": str(exc)})
+        filename = (body.get("filename") or url_filename(str(body["url"])) or "config.toml")
+    else:
+        raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "file|content|url", "msgCode": "必填"}]})
+
+    if len(content) > 2 * 1024 * 1024:
+        raise BizError("FRP.UPLOAD_INVALID", 4110, {"detail": "内容超过 2MB 上限"})
+
+    # 解析预检不写库（家族 / 版本在确认导入时才落库）
+    text = content.decode("utf-8", errors="replace")
+    parsed = parsers_mod.parse_any(filename, text)
+    probes = bool(body.get("probes", True))
+    if parsed.errors:
+        return ok({"checks": checks_mod.run_checks(parsed, probes=False), "parsed": None})
+    node = None
+    host, port = parsed.common.get("serverAddr"), parsed.common.get("serverPort")
+    if host and port:
+        node = Node.objects.filter(host=str(host), port=int(port), del_flag=0).first()
+    conflicts = []
+    if node and parsed.identity_names:
+        conflicts = list(Tunnel.objects.filter(instance__node=node, del_flag=0,
+                                               name__in=parsed.identity_names).values_list("name", flat=True)[:20])
+    check_items = checks_mod.run_checks(parsed, node=node, binary=None, conflict_names=conflicts, probes=probes)
+    from apps.frp.services.import_flow import summary_of
+
+    return ok({
+        "checks": check_items,
+        "format": parsed.format,
+        "common": parsed.common,
+        "tunnels": [{"kind": "proxy" if t in parsed.proxies else "visitor",
+                     "name": t.get("name", ""),
+                     "fullName": (f"{parsed.common.get('user')}." if parsed.common.get("user") else "") + t.get("name", ""),
+                     "type": t.get("type", "tcp"),
+                     "local": f"{t.get('localIP', '127.0.0.1')}:{t.get('localPort', '')}",
+                     "remote": t.get("remotePort") or ((t.get("customDomains") or [""])[0] or t.get("subdomain", ""))}
+                    for t in parsed.all_tunnels],
+        "identityNames": parsed.identity_names,
+        "summary": summary_of(parsed),
+        "staged": {"filename": filename, "contentBase64": base64.b64encode(content).decode()},
+    })
+
+
+def url_filename(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    tail = urlsplit(url).path.rsplit("/", 1)[-1]
+    return tail if "." in tail else ""
+
+
+def _create_config_impl(request):
+    body = _body(request)
+    staged = body.get("staged") or {}
+    filename = body.get("filename") or staged.get("filename") or "config.toml"
+    content_b64 = staged.get("contentBase64") or body.get("contentBase64")
+    if not content_b64:
+        raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "staged.contentBase64", "msgCode": "请先完成解析预检"}]})
+    try:
+        content = base64.b64decode(content_b64)
+    except Exception:
+        raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "contentBase64", "msgCode": "base64 不合法"}]})
+    result = import_config(
+        filename=filename, content=content,
+        source=str(body.get("source", "paste")),
+        name=str(body.get("name") or ""),
+        binary_id=body.get("binaryId") or body.get("binary_id"),
+        run_mode=str(body.get("runMode", body.get("run_mode", "enhanced"))),
+        enabled=bool(body.get("enabled", body.get("enabled_", False))),
+        overlay=body.get("overlay") or {},
+        create_instance=bool(body.get("createInstance", True)),
+        instance_name=str(body.get("instanceName", "")),
+        tags=body.get("tags") or [],
+        probes=False,   # 解析阶段已探测过；建库不重复探测
+    )
+    if result["config"] is None:
+        raise BizError("FRP.CONFIG_INVALID", 4102, {"checks": result["checks"]})
+    return ok({
+        "configId": result["config"].id,
+        "versionNo": result["version"].version_no,
+        "instanceId": result["instance"].id if result["instance"] else None,
+        "checks": result["checks"],
+    })
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:config:import")])
+def create_config(request):
+    return _create_config_impl(request)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([HasPerm("frp:config:list")])
+def config_list(request):
+    if request.method == "POST":
+        return _create_config_impl(request)   # POST /configs/ = 导入建库（docs/api.html）
+    rows = []
+    for c in Config.objects.filter(del_flag=0).order_by("-update_time"):
+        ver = ConfigVersion.objects.filter(id=c.current_version_id).first()
+        inst = Instance.objects.filter(config=c, del_flag=0).first()
+        rows.append({
+            "id": c.id, "name": c.name, "format": c.format,
+            "versionNo": ver.version_no if ver else None,
+            "sha256": (ver.sha256 if ver else "")[:12],
+            "tunnels": ver.summary_dict.get("tunnelCount", 0) if ver else 0,
+            "instanceName": inst.name if inst else None,
+            "nodeName": c.node.name if c.node else None,
+            "status": c.status, "drift": bool(ver.drift) if ver else False,
+            "updated": ver.create_time.strftime("%Y-%m-%d %H:%M") if ver else "",
+            "by": ver.create_by if ver else "",
+        })
+    return ok(rows)
+
+
+def _version_or_404(config_id, vid) -> ConfigVersion:
+    v = ConfigVersion.objects.filter(config_id=config_id, version_no=vid, del_flag=0).first()
+    if v is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    return v
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:config:view")])
+def config_detail(request, config_id):
+    c = Config.objects.filter(id=config_id, del_flag=0).first()
+    if c is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    versions = []
+    for v in ConfigVersion.objects.filter(config=c, del_flag=0).order_by("-version_no"):
+        versions.append({
+            "no": v.version_no, "sha256": v.sha256[:12], "size": v.size, "source": v.source,
+            "tunnels": v.summary_dict.get("tunnelCount", 0), "drift": v.drift,
+            "time": v.create_time.strftime("%Y-%m-%d %H:%M"), "by": v.create_by,
+        })
+    inst = Instance.objects.filter(config=c, del_flag=0).first()
+    cur = ConfigVersion.objects.filter(id=c.current_version_id).first()
+    return ok({
+        "id": c.id, "name": c.name, "format": c.format, "status": c.status,
+        "nodeName": c.node.name if c.node else None,
+        "currentVersion": cur.version_no if cur else None,
+        "versions": versions,
+        "instance": {"id": inst.id, "name": inst.name, "runMode": inst.run_mode} if inst else None,
+        "checkedAt": cur.checked_at.strftime("%Y-%m-%d %H:%M") if cur and cur.checked_at else None,
+        "drift": bool(cur.drift) if cur else False,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:config:view")])
+def version_raw(request, config_id, vid):
+    v = _version_or_404(config_id, vid)
+    reveal = request.GET.get("reveal") == "1"
+    if reveal and not request.user.has_perm("frp:config:reveal"):
+        raise BizError("AUTH.NO_PERMISSION", 403)
+    text, masked = _mask_or_reveal(v, reveal)
+    return ok({"text": text, "masked": masked, "sha256": v.sha256[:12], "format": v.config.format})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:config:view")])
+def version_derived(request, config_id, vid):
+    v = _version_or_404(config_id, vid)
+    inst = Instance.objects.filter(config_id=config_id, del_flag=0).first()
+    if inst is None or inst.run_mode != "enhanced":
+        return ok({"text": None, "reason": "native" if inst else "no-instance"})
+    text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+    parsed = parsers_mod.parse_any(f"x.{v.config.format}", text)
+    if parsed.errors:
+        raise BizError("FRP.CONFIG_PARSE_FAILED", 4101, {"detail": parsed.errors[0]["msg"]})
+    overlay = inst.overlay_dict
+    try:
+        derived_text, _ = derived_mod.build_derived(parsed.tree, overlay, admin_port=inst.admin_port or 7401,
+                                                    admin_user=inst.admin_user or "fm")
+    except ValueError as exc:
+        raise BizError("FRP.INVARIANT_BROKEN", 4103, {"detail": str(exc)})
+    orig_masked, _ = _mask_or_reveal(v, reveal=False)
+    token = (parsed.tree.get("auth") or {}).get("token")
+    if token and isinstance(token, str) and len(token) >= 4:
+        derived_text = derived_text.replace(token, "••••" + token[-4:])
+    lines = derived_mod.diff_lines(orig_masked.replace("••••", "••••"), derived_text)
+    adds = [l for l in lines if l["kind"] == "add"]
+    return ok({"text": derived_text, "diffLines": lines, "addCount": len(adds), "delCount": sum(1 for l in lines if l["kind"] == "del")})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:config:view")])
+def config_diff(request, config_id):
+    fr = request.GET.get("from")
+    to = request.GET.get("to")
+    cur = ConfigVersion.objects.filter(config_id=config_id, del_flag=0).order_by("-version_no")
+    to_v = _version_or_404(config_id, to) if to else cur.first()
+    fr_v = _version_or_404(config_id, fr) if fr else (cur.filter(version_no__lt=to_v.version_no).first())
+    if fr_v is None or to_v is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    a = storage_mod.read_original(fr_v.path).decode("utf-8", errors="replace")
+    b = storage_mod.read_original(to_v.path).decode("utf-8", errors="replace")
+    return ok({"from": fr_v.version_no, "to": to_v.version_no,
+               "lines": derived_mod.diff_lines(a, b)})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:config:view")])
+def config_rescan(request, config_id):
+    c = Config.objects.filter(id=config_id, del_flag=0).first()
+    if c is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    v = ConfigVersion.objects.filter(id=c.current_version_id).first()
+    if v is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    try:
+        content = storage_mod.read_original(v.path)
+    except FileNotFoundError:
+        raise BizError("COMMON.NOT_FOUND", 404, {"detail": "原件文件缺失"})
+    import hashlib
+
+    actual = hashlib.sha256(content).hexdigest()
+    v.drift = actual != v.sha256
+    v.checked_at = timezone.now()
+    v.save(update_fields=["drift", "checked_at", "update_time"])
+    inst = Instance.objects.filter(config=c, del_flag=0).first()
+    if v.drift and inst:
+        InstanceEvent.log(inst, level="warn", kind="config", code="CONFIG_DRIFT",
+                          message="漂移巡检：原件 SHA-256 与版本记录不一致，文件在库外被修改")
+    return ok({"drift": v.drift, "checkedAt": v.checked_at.strftime("%Y-%m-%d %H:%M")})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:config:edit")])
+def config_apply(request, config_id):
+    body = _body(request)
+    c = Config.objects.filter(id=config_id, del_flag=0).first()
+    if c is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    v = _version_or_404(config_id, body.get("versionNo") or body.get("version_id") or (c.current_version_id and ConfigVersion.objects.get(id=c.current_version_id).version_no))
+    inst = Instance.objects.filter(id=body.get("instanceId"), del_flag=0).first() or \
+        Instance.objects.filter(config=c, del_flag=0).first()
+    if inst is None:
+        raise BizError("COMMON.NOT_FOUND", 404, {"detail": "该配置没有关联实例"})
+    text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+    parsed = parsers_mod.parse_any(f"x.{c.format}", text)
+    if parsed.errors:
+        raise BizError("FRP.CONFIG_PARSE_FAILED", 4101)
+    with __import__("django.db", fromlist=["transaction"]).transaction.atomic():
+        inst.config_version = v
+        inst.rev += 1
+        inst.save(update_fields=["config_version", "rev", "update_time"])
+        rebuild_tunnels(inst, v, parsed)
+        InstanceEvent.log(inst, kind="config", code="APPLY",
+                          message=f"应用配置版本 v{v.version_no}（策略 {body.get('strategy', 'restart')}）")
+    return ok({"instanceId": inst.id, "versionNo": v.version_no, "tunnels": Tunnel.objects.filter(instance=inst, del_flag=0).count()})
+
+
+# ---------- 实例 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:instance:list")])
+def instance_list(request):
+    rows = []
+    for i in Instance.objects.filter(del_flag=0).order_by("-id"):
+        tunnels = Tunnel.objects.filter(instance=i, del_flag=0)
+        rows.append({
+            "id": i.id, "name": i.name, "state": i.state, "loginState": i.login_state,
+            "enabled": i.enabled, "runMode": i.run_mode, "rev": i.rev,
+            "configName": i.config.name if i.config else None,
+            "nodeName": i.node.name if i.node else None,
+            "tunnelsTotal": tunnels.count(),
+            "tunnelsOnline": tunnels.filter(status="ONLINE").count(),
+            "binaryVersion": f"v{i.binary.version}" if i.binary else None,
+        })
+    return ok(rows)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:instance:create")])
+def instance_create(request):
+    body = _body(request)
+    v = ConfigVersion.objects.filter(id=body.get("configVersionId") or body.get("config_version_id"), del_flag=0).first()
+    if v is None:
+        raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "configVersionId", "msgCode": "必填"}]})
+    inst = Instance.objects.create(
+        name=str(body.get("name") or v.config.name), config=v.config, config_version=v,
+        binary=Binary.objects.filter(id=body.get("binaryId"), del_flag=0).first(),
+        node=v.config.node, run_mode=str(body.get("runMode", "enhanced")),
+        enabled=bool(body.get("enabled", False)), tags=json.dumps(body.get("tags") or []),
+    )
+    text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+    parsed = parsers_mod.parse_any(f"x.{v.config.format}", text)
+    if not parsed.errors:
+        rebuild_tunnels(inst, v, parsed)
+    return ok({"id": inst.id, "name": inst.name})
+
+
+def _instance_or_404(instance_id) -> Instance:
+    i = Instance.objects.filter(id=instance_id, del_flag=0).first()
+    if i is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    return i
+
+
+RUNNING_STATES = {"RUNNING", "STARTING", "RECONNECTING", "STOPPING"}
+
+
+@api_view(["PATCH"])
+@permission_classes([HasPerm("frp:instance:update")])
+def instance_patch(request, instance_id):
+    i = _instance_or_404(instance_id)
+    body = _body(request)
+    rev = body.get("rev")
+    if rev is None or int(rev) != i.rev:
+        raise BizError("COMMON.STALE_WRITE", 409, {"rev": i.rev, "detail": "对象已被他人修改，请刷新后重试"}, http=409)
+    field_map = {"name": "name", "note": "note", "runMode": "run_mode"}
+    updated = []
+    for k, col in field_map.items():
+        if k in body:
+            setattr(i, col, str(body[k]))
+            updated.append(col)
+    if "tags" in body:
+        i.tags = json.dumps(body["tags"])
+        updated.append("tags")
+    if "binaryId" in body:
+        i.binary = Binary.objects.filter(id=body["binaryId"], del_flag=0).first()
+        updated.append("binary")
+    if "configVersionId" in body:
+        v = _version_or_404(i.config_id, body["configVersionId"])
+        text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+        parsed = parsers_mod.parse_any(f"x.{i.config.format}", text)
+        if parsed.errors:
+            raise BizError("FRP.CONFIG_PARSE_FAILED", 4101)
+        i.config_version = v
+        rebuild_tunnels(i, v, parsed)
+        updated.append("config_version")
+    i.rev += 1
+    i.save(update_fields=[*updated, "rev", "update_time"])
+    return ok({"id": i.id, "rev": i.rev})
+
+
+@api_view(["DELETE"])
+@permission_classes([HasPerm("frp:instance:delete")])
+def instance_delete(request, instance_id):
+    i = _instance_or_404(instance_id)
+    if i.state in RUNNING_STATES:
+        raise BizError("FRP.INSTANCE_RUNNING", 4108, {"detail": "运行中的实例不能删除，请先停止"})
+    i.enabled = False
+    i.delete()   # 软删（改写 name 唯一列）
+    return ok({"id": instance_id, "deleted": True})
+
+
+def _lifecycle(request, instance_id, action: str):
+    i = _instance_or_404(instance_id)
+    # engine 心跳缺失（M2 之前必然如此）→ 期望状态照写，返回 FRP.ENGINE_OFFLINE（docs/workflows.html）
+    from django.core.cache import cache
+
+    hb = cache.get("frpmgr:engine:hb")
+    if action == "start":
+        i.enabled = True
+        i.state = "STARTING" if hb else i.state
+    elif action == "stop":
+        i.enabled = False
+        i.state = "STOPPED" if hb else i.state
+    elif action == "restart" and hb:
+        i.state = "STARTING"
+    i.rev += 1
+    i.save(update_fields=["enabled", "state", "rev", "update_time"])
+    InstanceEvent.log(i, kind="lifecycle", code=action.upper(),
+                      message=f"用户下发 {action} 指令（期望保持运行 = {i.enabled}）")
+    raise BizError("FRP.ENGINE_OFFLINE", 4107, {"detail": "期望状态已记录，engine 上线后将自动启动",
+                                                "enabled": i.enabled})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:instance:start")])
+def instance_start(request, instance_id):
+    return _lifecycle(request, instance_id, "start")
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:instance:stop")])
+def instance_stop(request, instance_id):
+    return _lifecycle(request, instance_id, "stop")
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:instance:restart")])
+def instance_restart(request, instance_id):
+    return _lifecycle(request, instance_id, "restart")
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:instance:view")])
+def instance_status(request, instance_id):
+    i = _instance_or_404(instance_id)
+    tunnels = [{"id": t.id, "name": t.name, "fullName": t.full_name, "type": t.type,
+                "status": t.status, "local": f"{t.local_ip}:{t.local_port}", "remote": t.remote_addr}
+               for t in Tunnel.objects.filter(instance=i, del_flag=0)]
+    return ok({"id": i.id, "state": i.state, "loginState": i.login_state, "enabled": i.enabled,
+               "pid": i.pid, "runMode": i.run_mode, "restartCount": i.restart_count, "tunnels": tunnels})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:instance:view")])
+def instance_events(request, instance_id):
+    i = _instance_or_404(instance_id)
+    rows = [{"time": e.occurred_at.strftime("%m-%d %H:%M:%S"), "level": e.level, "kind": e.kind,
+             "code": e.code, "msg": e.message}
+            for e in InstanceEvent.objects.filter(instance=i).order_by("-occurred_at")[:200]]
+    return ok(rows)
+
+
+# ---------- 程序库 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_list(request):
+    rows = []
+    for b in Binary.objects.filter(del_flag=0).order_by("-id"):
+        used = Instance.objects.filter(binary=b, del_flag=0).count()
+        rows.append({"id": b.id, "version": b.version, "platform": b.platform, "arch": b.arch,
+                     "source": b.source, "provider": b.provider, "size": b.size,
+                     "sha256": b.sha256[:12], "status": b.status, "isDefault": b.is_default,
+                     "used": used, "time": b.added_time.strftime("%Y-%m-%d")})
+    return ok(rows)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_upload(request):
+    up = request.FILES.get("file")
+    if up is None:
+        raise BizError("FRP.UPLOAD_INVALID", 4110, {"detail": "缺少文件"})
+    body = _body(request)
+    import hashlib
+
+    content = up.read()
+    b = Binary.objects.create(
+        version=str(body.get("version") or "unknown"), platform=str(body.get("platform", "linux")),
+        arch=str(body.get("arch", "amd64")), source="upload",
+        size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+        path="", note=str(body.get("note", "")),
+    )
+    import os
+    from pathlib import Path
+
+    rel = Path("binaries") / f"frpc-{b.id}"
+    full = Path(settings_data_dir()) / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_bytes(content)
+    os.chmod(full, 0o755)
+    b.path = str(rel)
+    b.save(update_fields=["path", "update_time"])
+    if body.get("setDefault"):
+        set_default_binary(b)
+    return ok({"id": b.id, "version": b.version, "sha256": b.sha256[:12], "status": b.status})
+
+
+def settings_data_dir():
+    from django.conf import settings
+
+    return settings.FRPM_DATA_DIR
+
+
+def set_default_binary(b: Binary) -> None:
+    Binary.objects.exclude(id=b.id).update(is_default=False)
+    b.is_default = True
+    b.save(update_fields=["is_default", "update_time"])
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_set_default(request, binary_id):
+    b = Binary.objects.filter(id=binary_id, del_flag=0).first()
+    if b is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    set_default_binary(b)
+    return ok({"id": b.id, "version": b.version})

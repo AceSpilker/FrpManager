@@ -1,5 +1,6 @@
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
-import { ElMessage } from 'element-plus'
+
+import { notify } from '@/utils/toast'
 import type { Envelope } from '@/types/api'
 
 export const TOKEN_KEY = 'frpmgr.token'
@@ -66,11 +67,11 @@ export async function request<T>(config: AxiosRequestConfig & { silent?: boolean
     return data.data
   } catch (err) {
     if (err instanceof BizFail) {
-      if (!config.silent) ElMessage.error(`操作失败（${err.msgCode}）`)
+      if (!config.silent) notify('error', `操作失败（${err.msgCode}）`)
       throw err
     }
     const status = (err as AxiosError).response?.status
-    if (!config.silent && status !== 401) ElMessage.error('网络异常，请稍后重试')
+    if (!config.silent && status !== 401) notify('error', '网络异常，请稍后重试')
     throw err
   }
 }

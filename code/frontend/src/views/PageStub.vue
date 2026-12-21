@@ -1,8 +1,10 @@
 <template>
-  <el-empty :description="`「${title}」页面按原型（prototype/）与 docs/modules.html 在 M4 实现`" />
+  <div class="pg-body lay-1"><div class="card"><div class="empty">
+    <Icon name="inbox" /><b>该页面在 M4 按 prototype/ 原型实现</b>
+    <div>路由已从后端菜单下发：{{ $route.path }}；页面规格见 docs/modules.html。</div>
+  </div></div></div>
 </template>
 
 <script setup lang="ts">
-defineProps<{ page?: string }>()
-const title = window.location.hash.replace(/^#\//, '') || '该'
+import Icon from '@/components/Icon.vue'
 </script>

@@ -13,7 +13,11 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', redirect: '/dashboard' },
       { path: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '仪表盘' } },
-      // 其余页面（实例 / 隧道 / …）按 M4 计划在原型的对照下逐页补齐；先以占位页挂进菜单
+      // M1：导入向导 / 配置文件库 / 实例列表已接真实 API；其余页面按 M4 对照原型逐页补齐
+      { path: 'import', component: () => import('@/views/Import.vue'), meta: { title: '导入配置' } },
+      { path: 'configs', component: () => import('@/views/Configs.vue'), meta: { title: '配置文件' } },
+      { path: 'configs/:id', component: () => import('@/views/ConfigDetail.vue'), meta: { title: '配置详情' } },
+      { path: 'instances', component: () => import('@/views/Instances.vue'), meta: { title: '实例' } },
       {
         path: ':page',
         component: () => import('@/views/PageStub.vue'),

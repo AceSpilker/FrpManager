@@ -1,55 +1,85 @@
 <template>
-  <el-container class="layout">
-    <el-aside width="220px" class="sider">
-      <div class="brand">FM FrpManager</div>
-      <el-menu :default-active="$route.path" router class="menu">
-        <template v-for="group in store.menus" :key="group.label">
-          <div class="group-label">{{ group.label }}</div>
-          <el-menu-item v-for="item in group.items" :key="item.key" :index="item.path">
-            {{ item.title }}
-          </el-menu-item>
+  <div class="app" :class="{ mini: mini }">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">FM</div>
+        <div class="brand-text">
+          <div class="brand-name">FrpManager</div>
+          <div class="brand-sub">frp 穿透管理平台 · V1.0</div>
+        </div>
+      </div>
+      <nav class="menu" aria-label="主导航">
+        <template v-for="g in store.menus" :key="g.label">
+          <div class="menu-label">{{ g.label }}</div>
+          <router-link v-for="it in g.items" :key="it.key" class="mi"
+                       :class="{ active: isActive(it) }" :to="it.path" :title="it.title">
+            <Icon :name="it.icon" /><span>{{ it.title }}</span>
+          </router-link>
         </template>
-      </el-menu>
-    </el-aside>
-    <el-container>
-      <el-header class="header">
-        <span class="crumb">{{ ($route.meta.title as string) || 'FrpManager' }}</span>
-        <el-dropdown @command="(cmd: string) => cmd === 'logout' && doLogout()">
-          <span class="user">{{ store.info?.nickname || store.info?.userName }}</span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </el-header>
-      <el-main class="main"><router-view /></el-main>
-    </el-container>
-  </el-container>
+      </nav>
+      <div class="side-foot">
+        <div class="side-status">
+          <div class="ss-head"><span class="dot dot-amber pulse" />frp-engine 离线</div>
+          <div class="ss-row"><span>实例</span><b>{{ instTotal }} / 期望 {{ enabledTotal }}</b></div>
+          <div class="ss-row"><span>基座 Prism</span><b style="color:var(--t3)">未连接</b></div>
+        </div>
+      </div>
+    </aside>
+
+    <header class="topbar">
+      <button class="icon-btn" title="收起 / 展开侧栏" @click="mini = !mini"><Icon name="panel-left" /></button>
+      <div class="crumbs"><span>{{ groupLabel }}</span><span class="sep">/</span><b>{{ pageTitle }}</b></div>
+      <div class="tb-right">
+        <div class="search"><Icon name="search" /><span>搜索实例、隧道、节点、配置…</span><kbd>⌘K</kbd></div>
+        <button class="btn btn-primary" @click="$router.push('/import')"><Icon name="plus" />导入配置</button>
+        <button class="icon-btn" title="告警通知"><Icon name="bell" /><span class="dot-badge" /></button>
+        <div class="user" @click="doLogout" title="退出登录">
+          <div class="avatar">{{ (store.info?.nickname || store.info?.userName || '?').slice(0, 1) }}</div>
+          <div class="user-text">
+            <div class="user-name">{{ store.info?.nickname || store.info?.userName }}</div>
+            <div class="user-role">{{ store.info?.roles?.[0] || '成员' }}</div>
+          </div>
+          <Icon name="chevron-down" :size="14" />
+        </div>
+      </div>
+    </header>
+
+    <main class="page"><router-view /></main>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
+import Icon from '@/components/Icon.vue'
+import { listInstances } from '@/api/frp'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
+const route = useRoute()
 const router = useRouter()
+const mini = ref(false)
+const instTotal = ref(0)
+const enabledTotal = ref(0)
+
+const groupLabel = computed(() => {
+  for (const g of store.menus) if (g.items.some(i => i.path === route.path)) return g.label
+  return 'FrpManager'
+})
+const pageTitle = computed(() => (route.meta.title as string) || 'FrpManager')
+const isActive = (it: { path: string }) => route.path === it.path || route.path.startsWith(it.path + '/')
+
+onMounted(async () => {
+  try {
+    const rows = await listInstances()
+    instTotal.value = rows.length
+    enabledTotal.value = rows.filter(r => r.enabled).length
+  } catch { /* viewer 无权限时静默 */ }
+})
 
 async function doLogout() {
   await store.logout()
   router.push('/login')
 }
 </script>
-
-<style scoped>
-.layout { height: 100%; }
-.sider { background: var(--surface); border-right: 1px solid var(--border); }
-.brand { font-weight: 700; padding: 18px 16px; color: var(--p-strong); }
-.group-label { font-size: 11.5px; color: var(--t3); padding: 12px 16px 4px; }
-.menu { border-right: 0; }
-.header { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border-bottom: 1px solid var(--border); }
-.crumb { font-weight: 650; }
-.user { cursor: pointer; color: var(--t2); }
-.main { padding: 16px; }
-</style>
