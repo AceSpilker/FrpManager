@@ -68,8 +68,8 @@
       <tr><td>配置库与版本</td><td>原件逐字节存储（SHA-256、0600）、版本链、rescan 接口；每日巡检任务排 M3 beat</td><td>解析</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>导入预检</td><td>格式 / 语法（行列号）/ 身份 / 冲突 / 节点与本地探测 / URL SSRF 防护</td><td>解析、程序管理</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>派生配置</td><td>叠加白名单 + TOML 生成器 + 不变量断言（投影深度相等）；非 TOML 无损转换待补</td><td>配置库</td><td><span class="st st-doing">进行中</span></td></tr>
-      <tr><td>三道校验</td><td>投影比对已实现；<code>frpc verify</code> 待真实程序联调；第三道挂 M2</td><td>派生配置</td><td><span class="st st-doing">进行中</span></td></tr>
-      <tr><td>frpc 程序管理</td><td>上传 / 列表 / 设默认已实现；GitHub 下载与 check-update 任务待做</td><td>M0</td><td><span class="st st-doing">进行中</span></td></tr>
+      <tr><td>三道校验</td><td>投影比对 + round-trip 断言 + <code>frpc verify</code>（真实程序，增强模式验派生）已联调通过；第三道（运行时比对）挂 M2；INI×新版本程序阻断已实现</td><td>派生配置</td><td><span class="st st-doing">进行中</span></td></tr>
+      <tr><td>frpc 程序管理</td><td>上传 / GitHub 下载（镜像加速、后台任务与进度）/ check-update / SHA-256 + frpc -v 校验 / 设默认 / 删除守卫（已用真实 v0.72.1 darwin/arm64 联调）</td><td>M0</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>版本差异与回滚</td><td>diff / raw(打码+reveal) / apply（按版本重建隧道、rev 并发保护）已实现</td><td>配置库</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>M1 验收</td><td>真实购买配置导入核对：逐字符一致 + verify 通过</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>

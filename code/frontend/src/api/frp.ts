@@ -76,4 +76,20 @@ export const uploadBinary = (formData: FormData) =>
 export const setDefaultBinary = (id: number) =>
   request<{ id: number; version: string }>({ url: `binaries/${id}/set-default/`, method: 'POST' })
 
+export interface DownloadTask { status: 'running' | 'success' | 'failed'; step: string; pct: number; version?: string; binaryId?: number; error?: string }
+export const downloadBinary = (payload: { version: string; platform: string; arch: string; mirror?: string; setDefault?: boolean }) =>
+  request<{ taskId: string }>({ url: 'binaries/download/', method: 'POST', data: payload, silent: true })
+export const binaryTask = (taskId: string) =>
+  request<DownloadTask>({ url: `binaries/task/${taskId}/`, method: 'GET' })
+export const binaryVerify = (id: number) =>
+  request<{ id: number; shaOk: boolean; version: string | null; status: string }>({ url: `binaries/${id}/verify/`, method: 'POST' })
+export const binaryDelete = (id: number) =>
+  request<{ id: number; deleted: boolean }>({ url: `binaries/${id}/delete/`, method: 'POST' })
+export const checkUpdate = () =>
+  request<{ version: string; publishedAt: string; checkedAt: string }>({ url: 'binaries/check-update/', method: 'POST' })
+export const verifyConfig = (configId: number | string, vid: number, binaryId?: number) =>
+  request<{ pass: boolean; binary: string; target: string; output: string }>({
+    url: `configs/${configId}/versions/${vid}/verify/`, method: 'POST', data: binaryId ? { binaryId } : {}, silent: true,
+  })
+
 export type { Envelope }

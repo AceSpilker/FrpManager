@@ -1,6 +1,7 @@
 """frp 业务域 API（M1 子集，路由见 docs/api.html）。"""
 import base64
 import json
+from pathlib import Path
 
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
@@ -8,6 +9,9 @@ from rest_framework.decorators import api_view, permission_classes
 from apps.common.exceptions import BizError
 from apps.common.permissions import HasPerm
 from apps.common.responses import ok
+from django.conf import settings as dj_settings
+from django.db import transaction
+
 from .models import Binary, Config, ConfigVersion, Instance, InstanceEvent, Tunnel
 from .services import derived as derived_mod
 from .services import fetch as fetch_mod
@@ -16,6 +20,12 @@ from .services import storage as storage_mod
 from .models import Node, Tunnel
 from .services import checks as checks_mod
 from .services.import_flow import import_config, mask_text, rebuild_tunnels, summary_of
+
+
+def settings_data_dir():
+    from pathlib import Path
+
+    return Path(dj_settings.FRPM_DATA_DIR).resolve()   # 统一绝对路径，保证 relative_to 成立
 
 
 # ---------- helpers ----------
@@ -237,6 +247,55 @@ def version_derived(request, config_id, vid):
     lines = derived_mod.diff_lines(orig_masked.replace("••••", "••••"), derived_text)
     adds = [l for l in lines if l["kind"] == "add"]
     return ok({"text": derived_text, "diffLines": lines, "addCount": len(adds), "delCount": sum(1 for l in lines if l["kind"] == "del")})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:config:view")])
+def version_verify(request, config_id, vid):
+    """第二道校验：用指定/实例/默认程序执行 `frpc verify -c`（增强模式验派生配置，其余验原件）。"""
+    v = _version_or_404(config_id, vid)
+    body = _body(request)
+    inst = Instance.objects.filter(config_id=config_id, del_flag=0).first()
+    b = Binary.objects.filter(id=body.get("binaryId"), del_flag=0).first() \
+        or (inst.binary if inst else None) \
+        or Binary.objects.filter(is_default=True, del_flag=0).first()
+    if b is None or not b.path:
+        raise BizError("FRP.BINARY_NOT_FOUND", 4105, {"detail": "没有可用的 frpc 程序，请先在程序库下载或上传"})
+    from pathlib import Path
+
+    from apps.frp.services import gh as gh_mod
+
+    full_bin = Path(settings_data_dir()) / b.path
+    if not full_bin.exists():
+        raise BizError("FRP.BINARY_NOT_FOUND", 4105, {"detail": "程序文件缺失，请重新下载"})
+
+    use_derived = bool(inst and inst.run_mode == "enhanced")
+    if use_derived:
+        text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+        parsed = parsers_mod.parse_any(f"x.{v.config.format}", text)
+        if parsed.errors:
+            raise BizError("FRP.CONFIG_PARSE_FAILED", 4101, {"detail": parsed.errors[0]["msg"]})
+        overlay = inst.overlay_dict
+        derived_text, derived_tree = derived_mod.build_derived(parsed.tree, overlay, admin_port=inst.admin_port or 7401)
+        target = gh_mod.tmp_dir() / f"verify-{v.id}.toml"
+        target.write_text(derived_text, encoding="utf-8")
+        from apps.frp.services.toml_writer import dumps  # noqa: F401
+        import tomllib
+
+        if tomllib.loads(target.read_text(encoding="utf-8")) != derived_tree:
+            raise BizError("FRP.INVARIANT_BROKEN", 4103, {"detail": "派生文件写盘后与内存树不一致（round-trip 失败）"})
+        what = "派生配置"
+    else:
+        target = Path(settings_data_dir()) / v.path
+        what = "原件"
+
+    ok_flag, out = gh_mod.frpc_verify(str(full_bin), str(target))
+    return ok({
+        "pass": ok_flag,
+        "binary": f"v{b.version} · {b.platform}/{b.arch}",
+        "target": what,
+        "output": out,
+    })
 
 
 @api_view(["GET"])
@@ -507,12 +566,6 @@ def binary_upload(request):
     return ok({"id": b.id, "version": b.version, "sha256": b.sha256[:12], "status": b.status})
 
 
-def settings_data_dir():
-    from django.conf import settings
-
-    return settings.FRPM_DATA_DIR
-
-
 def set_default_binary(b: Binary) -> None:
     Binary.objects.exclude(id=b.id).update(is_default=False)
     b.is_default = True
@@ -527,3 +580,177 @@ def binary_set_default(request, binary_id):
         raise BizError("COMMON.NOT_FOUND", 404)
     set_default_binary(b)
     return ok({"id": b.id, "version": b.version})
+
+
+# ---------- 程序下载（GitHub Releases）与校验 ----------
+DOWNLOAD_KEY = "frpmgr:binary:task:{tid}"
+
+
+def _task_write(tid: str, **kv) -> None:
+    from django.core.cache import cache
+
+    cache.set(DOWNLOAD_KEY.format(tid=tid), json.dumps(kv), 3600)
+
+
+def _task_read(tid: str) -> dict | None:
+    from django.core.cache import cache
+
+    raw = cache.get(DOWNLOAD_KEY.format(tid=tid))
+    return json.loads(raw) if raw else None
+
+
+def _download_run(tid: str, version: str, platform: str, arch: str, mirror: str, set_default: bool) -> None:
+    """下载主体（同步）：测试直接调用；生产由 _download_worker 在后台线程执行。"""
+    from apps.frp.services import gh as gh_mod
+
+    b = None
+    try:
+        _task_write(tid, status="running", step="connect", pct=0, version=version)
+        url = gh_mod.release_url(version, platform, arch, mirror)
+        workdir = Path(settings_data_dir()) / "tmp"
+        workdir.mkdir(parents=True, exist_ok=True)
+        suffix = ".zip" if platform == "windows" else ".tar.gz"
+        archive = workdir / f"frp_{version}_{platform}_{arch}{suffix}"
+        gh_mod.download(url, archive, on_progress=lambda got, total: _task_write(
+            tid, status="running", step="download", pct=int(got * 100 / total) if total else 0, version=version))
+
+        _task_write(tid, status="running", step="extract", pct=100, version=version)
+        frpc = workdir / f"frpc-{tid}{'.exe' if platform == 'windows' else ''}"
+        gh_mod.extract_frpc(archive, frpc)
+
+        _task_write(tid, status="running", step="version", pct=100, version=version)
+        real = gh_mod.frpc_version(str(frpc))
+        if real is None:
+            raise RuntimeError("frpc -v 执行失败（架构不匹配或文件损坏）")
+
+        content = frpc.read_bytes()
+        import hashlib
+
+        with transaction.atomic():
+            b = Binary.objects.create(
+                version=real, platform=platform, arch=arch, source="github", size=len(content),
+                sha256=hashlib.sha256(content).hexdigest(), path=str(frpc.relative_to(Path(settings_data_dir()).resolve())),
+                status="verified",
+            )
+            if set_default:
+                set_default_binary(b)
+        _task_write(tid, status="success", step="done", pct=100, version=real, binaryId=b.id)
+        archive.unlink(missing_ok=True)
+    except Exception as exc:
+        if b is not None:
+            b.delete()
+        _task_write(tid, status="failed", step="error", pct=100, error=str(exc)[:300])
+
+
+def _download_worker(tid: str, version: str, platform: str, arch: str, mirror: str, set_default: bool) -> None:
+    import threading
+
+    threading.Thread(target=_download_run, daemon=True, args=(tid, version, platform, arch, mirror, set_default)).start()
+
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_download(request):
+    body = _body(request)
+    version = str(body.get("version") or "").lstrip("v")
+    if not version:
+        raise BizError("SYS.PARAM_INVALID", 422, {"errors": [{"field": "version", "msgCode": "必填"}]})
+    import secrets
+
+    tid = secrets.token_hex(8)
+    _task_write(tid, status="running", step="connect", pct=0, version=version)
+    import threading
+
+    threading.Thread(target=_download_worker, daemon=True, args=(
+        tid, version, str(body.get("platform", "linux")), str(body.get("arch", "amd64")),
+        str(body.get("mirror", "")), bool(body.get("setDefault")),
+    )).start()
+    return ok({"taskId": tid})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_task(request, task_id):
+    t = _task_read(task_id)
+    if t is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    return ok(t)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_verify(request, binary_id):
+    b = Binary.objects.filter(id=binary_id, del_flag=0).first()
+    if b is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    import hashlib
+
+    from pathlib import Path
+
+    from apps.frp.services import gh as gh_mod
+
+    full = Path(settings_data_dir()) / b.path
+    if not full.exists():
+        b.status = "damaged"
+        b.save(update_fields=["status", "update_time"])
+        raise BizError("FRP.BINARY_NOT_FOUND", 4105, {"detail": "程序文件缺失"})
+    content = full.read_bytes()
+    sha_ok = hashlib.sha256(content).hexdigest() == b.sha256 or not b.sha256
+    real = gh_mod.frpc_version(str(full))
+    b.status = "verified" if (sha_ok and real) else "damaged"
+    if real:
+        b.version = real
+    b.save(update_fields=["status", "version", "update_time"])
+    return ok({"id": b.id, "shaOk": sha_ok, "version": real, "status": b.status})
+
+
+@api_view(["DELETE"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_delete(request, binary_id):
+    b = Binary.objects.filter(id=binary_id, del_flag=0).first()
+    if b is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    used = Instance.objects.filter(binary=b, del_flag=0).count()
+    if used:
+        raise BizError("FRP.BINARY_IN_USE", 4106, {"detail": f"有 {used} 个实例正在使用，不能删除"})
+    import hashlib
+    from pathlib import Path
+
+    full = Path(settings_data_dir()) / b.path
+    if full.exists():
+        full.unlink()
+    b.delete()
+    return ok({"id": binary_id, "deleted": True})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_check_update(request):
+    """查询 frp 最新稳定版，写入 fm_setting（daily 任务同名；结果经 /binaries/latest/ 展示）。"""
+    from apps.frp.services import gh as gh_mod
+    from apps.system.models import Setting
+
+    info = gh_mod.latest_stable()
+    info["checkedAt"] = timezone.now().strftime("%Y-%m-%d %H:%M")
+    setting, _ = Setting.objects.get_or_create(
+        key="binary.latestStable", defaults={"kind": "json", "name": "frp 最新稳定版"},
+    )
+    setting.value = json.dumps(info)
+    setting.save(update_fields=["value", "update_time"])
+    return ok(info)
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:binary:manage")])
+def binary_latest(request):
+    from apps.system.models import Setting
+
+    s = Setting.objects.filter(key="binary.latestStable").first()
+    latest = s.typed() if s else None
+    default = Binary.objects.filter(is_default=True, del_flag=0).first()
+    return ok({
+        "latest": latest,
+        "defaultVersion": default.version if default else None,
+        "updateAvailable": bool(latest and (not default or default.version != latest.get("version"))),
+    })

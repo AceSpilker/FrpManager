@@ -43,10 +43,22 @@ def run_checks(parsed: ParsedConfig, *, node=None, binary=None,
     checks.append({"key": "identity", "level": "pass" if names else "warn",
                    "msg": f"隧道名称 {len(names)} 个，导入前后逐字符一致" + ("" if names else "（未发现隧道）")})
 
+    def _ver_tuple(v: str | None):
+        try:
+            return tuple(int(x) for x in (v or "0").split(".")[:3])
+        except ValueError:
+            return (0,)
+
     if binary is not None:
-        # M1：verify 由 binaries.verify 或导入时异步执行；此处先看程序库状态
-        checks.append({"key": "verify", "level": "pass" if binary.status == "verified" else "warn",
-                       "msg": f"frpc verify {'通过' if binary.status == 'verified' else '未执行'}（v{binary.version}）"})
+        if parsed.format == "ini" and _ver_tuple(binary.version) >= (0, 52, 0):
+            checks.append({"key": "verify", "level": "fail",
+                           "msg": f"frp v{binary.version} 已移除 INI 支持：请导入为 TOML/新格式，或下载 < v0.52 的程序（原生模式）"})
+        else:
+            checks.append({"key": "verify", "level": "pass" if binary.status == "verified" else "warn",
+                           "msg": f"frpc verify {'通过' if binary.status == 'verified' else '未执行'}（v{binary.version}）"})
+    elif parsed.format == "ini":
+        checks.append({"key": "verify", "level": "warn",
+                       "msg": "INI 原件需要 < v0.52 的 frpc（新版已移除 INI 支持），请从程序库下载旧版或转换格式"})
     else:
         checks.append({"key": "verify", "level": "info", "msg": "未指定程序：可导入后选择（增强模式需要支持 webServer 的较新版本）"})
 

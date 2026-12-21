@@ -10,11 +10,17 @@
         </div></div>
         <div class="page-actions">
           <button class="btn" @click="rescan"><Icon name="scan-check" />重新核对</button>
+          <button class="btn" @click="doVerify" :disabled="verifying">{{ verifying ? '校验中…' : '程序校验' }}</button>
           <button class="btn" :disabled="!cfg.instance" @click="apply(cfg.currentVersion!)">应用到实例</button>
         </div>
       </div>
     </div>
     <div class="pg-body lay-1">
+      <div class="notice" :class="verifyResult?.pass ? 'success' : 'danger'" v-if="verifyResult">
+        <Icon :name="verifyResult.pass ? 'check-circle' : 'alert-circle'" />
+        <div><b>frpc verify {{ verifyResult.pass ? '通过' : '未通过' }}（{{ verifyResult.binary }} · 校验{{ verifyResult.target }}）</b>
+          <div class="mono" style="white-space: pre-wrap">{{ verifyResult.output.slice(0, 300) }}</div></div>
+      </div>
       <div class="notice warn" v-if="cfg.drift"><Icon name="alert-triangle" />
         <div><b>检测到原件变动</b><div>每日巡检（{{ cfg.checkedAt ?? '—' }}）发现数据目录里的文件与版本记录的哈希不一致。请确认改动来源：把当前文件作为新版本重新导入，或恢复原文件后重新核对。</div></div>
       </div>
@@ -82,7 +88,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
-import { applyConfig, configDetail, derivedText, rawText, rescanConfig, type ConfigDetail as Detail } from '@/api/frp'
+import { applyConfig, configDetail, derivedText, rawText, rescanConfig, verifyConfig, type ConfigDetail as Detail } from '@/api/frp'
+import { BizFail } from '@/utils/request'
+import { notify } from '@/utils/toast'
 import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
@@ -94,6 +102,25 @@ const masked = ref(true)
 const reveal = ref(false)
 const der = ref<{ text: string | null; reason?: string; diffLines?: { kind: string; text: string }[]; addCount?: number; delCount?: number } | null>(null)
 const canReveal = computed(() => store.info?.perms?.includes('frp:config:reveal') ?? false)
+const verifying = ref(false)
+const verifyResult = ref<{ pass: boolean; binary: string; target: string; output: string } | null>(null)
+
+async function doVerify() {
+  if (!cfg.value?.currentVersion) return
+  verifying.value = true
+  try {
+    verifyResult.value = await verifyConfig(cfg.value.id, cfg.value.currentVersion)
+    notify(verifyResult.value.pass ? 'success' : 'error',
+      `frpc verify ${verifyResult.value.pass ? '通过' : '未通过'}（v${cfg.value.currentVersion}）`,
+      verifyResult.value.output.slice(0, 120))
+  } catch (err) {
+    const bf = err as BizFail
+    const detail = (bf.data as { detail?: string } | undefined)?.detail
+    notify('warn', `程序校验未执行（${bf.msgCode}）`, detail ?? '')
+  } finally {
+    verifying.value = false
+  }
+}
 const tabsDef = [{ key: 'raw', label: '原始文件' }, { key: 'derived', label: '派生配置' }, { key: 'diff', label: '差异对比' }, { key: 'hist', label: '版本历史' }]
 const statusText: Record<string, string> = { active: '使用中', draft: '草稿', archived: '已归档', invalid: '校验失败' }
 const statusPill: Record<string, string> = { active: 'green', draft: 'blue', archived: 'gray', invalid: 'red' }

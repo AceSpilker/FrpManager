@@ -8,6 +8,12 @@
         <button class="btn btn-primary" @click="$router.push('/import')"><Icon name="upload" />导入配置</button>
       </div>
     </div>
+    <div class="strip">
+      <div><Icon name="box" />实例 <b>{{ rows.length }}</b></div>
+      <div><Icon name="activity" />期望保持运行 <b>{{ rows.filter(r => r.enabled).length }}</b></div>
+      <div><Icon name="route" />隧道在线 <b>{{ rows.reduce((a, r) => a + r.tunnelsOnline, 0) }}</b> / {{ rows.reduce((a, r) => a + r.tunnelsTotal, 0) }}</div>
+      <div><Icon name="package" />默认程序 <b>{{ defVersion }}</b></div>
+    </div>
   </div>
   <div class="pg-body lay-1">
     <section class="card list-card">
@@ -67,6 +73,7 @@ const tab = ref('ALL')
 const q = ref('')
 const page = ref(1)
 const size = 10
+const defVersion = ref('v0.72.1')   // 默认程序（binaries API 在 M1 由程序页维护）
 const tabsDef = [
   { key: 'ALL', label: '全部' }, { key: 'TROUBLE', label: '需要处理' },
   { key: 'RUN', label: '运行中' }, { key: 'STOP', label: '未运行' },

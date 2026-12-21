@@ -51,7 +51,12 @@ def build_derived(original_tree: dict, overlay: dict | None, admin_port: int, ad
 
     if not projection_invariant_ok(original_tree, tree):
         raise ValueError("不变量校验失败：叠加后服务端可见投影发生变化")
-    return dumps(tree), tree
+    text = dumps(tree)
+    import tomllib
+
+    if tomllib.loads(text) != tree:
+        raise ValueError("无损转换断言失败：TOML 写出后 round-trip 与内存树不一致")
+    return text, tree
 
 
 def diff_lines(original_text: str, derived_text: str) -> list[dict]:

@@ -18,6 +18,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'configs', component: () => import('@/views/Configs.vue'), meta: { title: '配置文件' } },
       { path: 'configs/:id', component: () => import('@/views/ConfigDetail.vue'), meta: { title: '配置详情' } },
       { path: 'instances', component: () => import('@/views/Instances.vue'), meta: { title: '实例' } },
+      { path: 'binaries', component: () => import('@/views/Binaries.vue'), meta: { title: 'frpc 程序' } },
       {
         path: ':page',
         component: () => import('@/views/PageStub.vue'),
