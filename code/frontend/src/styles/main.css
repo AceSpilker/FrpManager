@@ -1,0 +1,28 @@
+/* FrpManager 前端：晴空青 token（正式版在 styles/tokens.css 展开，见 docs/frontend.html） */
+:root {
+  --p: #0284c7;
+  --p-strong: #0369a3;
+  --p-weak: #e3f4fd;
+  --p-grad: linear-gradient(135deg, #0369a3, #0284c7 52%, #06b6d4);
+  --bg: #f4f7fa;
+  --surface: #ffffff;
+  --border: #e6ebf0;
+  --border-2: #d8dfeb;
+  --t1: #16233a;
+  --t2: #5a6b85;
+  --t3: #93a0b4;
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro SC', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Segoe UI', Roboto, sans-serif;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+body {
+  font-family: var(--font);
+  font-size: 13px;
+  color: var(--t1);
+  background: var(--bg);
+}

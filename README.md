@@ -27,8 +27,8 @@ FrpManager/
 ├── docs/           # 设计文档中心（14 篇，doc-center 规范，零构建静态页）
 ├── prototype/      # 高保真原型（纯静态，hash 路由，无构建步骤；表单控件是真实的 Element Plus）
 │   └── vendor/     # Element Plus 2.14.9 + Vue 3.5.46 发行文件（离线可用，MIT）
-├── code/backend/   # 后端（Django 5 + DRF + Celery + frp-engine；开发端口 8012，规划中）
-├── code/frontend/  # 前端（Vue 3 + Vite + Element Plus；开发端口 3008，规划中）
+├── code/backend/   # 后端（Django 5 + DRF + Celery；端口 8012；M0 骨架就绪：公共层 / system 域 / 基座接入 / 认证闭环）
+├── code/frontend/  # 前端（Vue 3 + Vite + Element Plus；端口 3008；M0 骨架就绪：登录链路 / 布局壳）
 └── .gitignore
 ```
 
