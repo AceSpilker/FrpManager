@@ -34,10 +34,10 @@
       <tr><td>TCP 连接</td><td>节点 <code>serverAddr:serverPort</code>；本地服务 <code>localIP:localPort</code>；公网入口 <code>serverAddr:remotePort</code></td><td>socket 建连计时</td><td><code>node_up</code> / <code>node_latency_ms</code> / <code>local_port_open</code> / <code>public_port_open</code></td><td>通用基座探测；延迟不可达记 <code>-1</code></td></tr>
       <tr><td>TLS 握手</td><td>配置了 <code>transport.tls.enable</code> 的节点</td><td>TLS 握手完成计时</td><td><code>node_up</code> / <code>node_latency_ms</code></td><td>仅在 <code>transport.tls.enable</code> 时执行；验证阶段<strong>不校验证书</strong>，只测握手能否完成与耗时</td></tr>
       <tr><td>HTTP GET（可选）</td><td>http / https 隧道的 <code>customDomains</code> / <code>subdomain</code></td><td>HTTP GET</td><td><code>public_port_open</code> + <code>fm_tunnel.health</code> 详情</td><td><strong>任意 HTTP 响应即视为可达</strong>；其中 2xx / 3xx 记为健康；默认在隧道启用时开启</td></tr>
-      <tr><td>并发与限速</td><td>—</td><td>探测任务进 Celery <code>io</code> 队列，按对象去重、限制并发</td><td>—</td><td>探测失败只影响本层，不阻塞其它采集；并发上限数值「待确认」</td></tr>
+      <tr><td>并发与限速</td><td>—</td><td>探测任务进 Celery <code>io</code> 队列，按对象去重、限制并发</td><td>—</td><td>探测失败只影响本层，不阻塞其它采集；全局并发上限默认 50（设置 › 监控可调）</td></tr>
     </tbody>
   </table>
-  <div class="callout note"><strong>私网地址默认允许</strong>节点与本地服务常在局域网（NAS / 家用服务器场景），探测默认允许对私网地址发起，不做外网地址拦截；是否提供开关「待确认」。各类探测的连接与读取超时默认值「待确认」（建议 TCP 3–5 秒、HTTP 5 秒），与间隔一样可在系统设置调整。</div>
+  <div class="callout note"><strong>私网地址默认允许</strong>节点与本地服务常在局域网（NAS / 家用服务器场景），探测默认允许对私网地址发起；设置 › 监控提供「允许探测私网地址」开关（默认开，关闭后跳过私网目标并在健康详情标注原因）。各类探测的连接与读取超时默认 TCP 5 秒、HTTP 5 秒，与间隔一样可在系统设置调整。</div>
 
   <h2>指标存储与查询</h2>
   <p>指标清单与表结构见<a href="database.html">数据库设计</a>：<code>node_latency_ms</code>、<code>node_up</code>、<code>proc_cpu_pct</code>、<code>proc_rss_mb</code>、<code>inst_up</code>、<code>tunnel_up</code>、<code>local_port_open</code>、<code>public_port_open</code>、<code>traffic_in_bytes</code>、<code>traffic_out_bytes</code>、<code>proxy_conns</code>。原始采样<strong>不落 MySQL</strong>，走 Redis 环形缓冲 + 两级聚合。</p>
@@ -96,7 +96,7 @@
       <tr><td>“7 日可用性”</td><td>7×24 小时聚合的均值（首页圆环与隧道排行都用它）</td></tr>
     </tbody>
   </table>
-  <p>监控中心的<strong>可用性热力图</strong>：每条隧道一行 × 30 个时间桶（默认按日，即最近 30 天；是否提供小时粒度切换「待确认」），颜色五档：<strong>≥99 / ≥95 / ≥80 / ≥50 / &lt;50</strong>（可用率百分比）。<strong>数据缺失</strong>（实例未运行、无采样）显示为灰色斜纹而不是 0 —— “没在跑”与“跑了但全挂”是两回事，混在一起会谎报可用率。</p>
+  <p>监控中心的<strong>可用性热力图</strong>：每条隧道一行 × 30 个时间桶（按日，即最近 30 天；小时粒度留待后续版本——原始采样只保留 48 小时，小时粒度最多回看两天，单独做切换意义不大），颜色五档：<strong>≥99 / ≥95 / ≥80 / ≥50 / &lt;50</strong>（可用率百分比）。<strong>数据缺失</strong>（实例未运行、无采样）显示为灰色斜纹而不是 0 —— “没在跑”与“跑了但全挂”是两回事，混在一起会谎报可用率。</p>
 
   <h2>流量数据来源</h2>
   <div class="callout warn"><strong>诚实原则</strong>frpc 不产生流量数据（<code>metricsServer</code> 的 <code>/metrics</code> 只暴露 Go 运行时指标，见<a href="frp-engine.html">frp 引擎设计</a>）。拿不到的指标，界面明确显示“不可用”及原因，不用估算值冒充 —— 这是设计决策 D8（见<a href="overview.html">项目概览</a>）。</div>

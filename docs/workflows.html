@@ -370,7 +370,7 @@
       <tr><td>配置文件被手工删除</td><td>启动前 SHA-256 校验失败 → ERROR，不自动重试</td><td>实例 ERROR + 原因“文件缺失 / 被改动”；从版本原件恢复或重新导入后可启动</td></tr>
       <tr><td>管理端口被占用</td><td>启动前检查失败 → ERROR，不自动重试</td><td>ERROR 提示端口占用；处理后在 7401–7499 池内重选端口再启动</td></tr>
       <tr><td>派生配置不变量校验失败</td><td>拒绝启动，<code>FRP.INVARIANT_BROKEN</code> → ERROR + critical 告警；error 日志回传基座</td><td>实例 ERROR。这属于程序缺陷，需要开发介入，不是用户配置问题</td></tr>
-      <tr><td>engine 离线时点“启动”</td><td>API 照常受理（写 <code>enabled=true</code> 与审计、发布指令但无人消费；受理前是否预检引擎心跳「待确认」）；worker 判定心跳缺失报 <code>engine_offline</code></td><td>提示已受理 + 引擎离线告警；engine 恢复后对齐循环自动补启动</td></tr>
+      <tr><td>engine 离线时点“启动”</td><td>API 先预检引擎心跳，再照常受理（心跳缺失返回 <code>FRP.ENGINE_OFFLINE</code> / 4107，但 <code>enabled=true</code> 与审计仍写入、指令留队，engine 上线后按期望状态自动拉起）；worker 判定心跳缺失报 <code>engine_offline</code></td><td>提示已受理 + 引擎离线告警；engine 恢复后对齐循环自动补启动</td></tr>
       <tr><td>Redis 不可用</td><td>指令下发、状态发布、快照读取、beat 调度全部受阻；engine 心跳无法续期；告警评估链路自身依赖 Redis，此时可能无人能报</td><td>页面状态冻结、启停无响应；<strong>已运行的 frpc 进程继续转发不受影响</strong>；恢复后 1–2 个周期内回到正常</td></tr>
     </tbody>
   </table>

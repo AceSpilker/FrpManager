@@ -124,7 +124,7 @@ frp:setting:view manage</code></pre>
     <li>密文列统一以 <code>_enc</code> 结尾（见<a href="database.html">数据库设计</a>建表规范）；</li>
     <li>主密钥为 32 字节随机数，首次启动生成写入 <code>var/keys/master.key</code>（0600）；数据目录整体作为数据卷挂载；</li>
     <li><strong>必须离线备份</strong>：主密钥丢失没有任何恢复手段，全部 <code>_enc</code> 列的密文作废；</li>
-    <li>轮换流程：生成新密钥 → 管理命令逐表读出旧密文、用新密钥重加密（nonce 重新随机、AAD 不变）→ 抽查可解 → 原子替换 <code>master.key</code> → 销毁旧密钥。<span class="st st-todo">待确认</span> 轮换命令的形态与是否需要自动轮换。</li>
+    <li>轮换流程：生成新密钥 → 管理命令逐表读出旧密文、用新密钥重加密（nonce 重新随机、AAD 不变）→ 抽查可解 → 原子替换 <code>master.key</code> → 销毁旧密钥。轮换通过管理命令执行（<code>python manage.py rotate_master_key</code>：读取新密钥文件、逐表重加密、抽查可解后原子替换）；首版仅手动执行、<strong>不做自动轮换</strong>——低频高危操作，人工在场核对更稳妥。</li>
   </ul>
 
   <h2>打码与脱敏规则</h2>

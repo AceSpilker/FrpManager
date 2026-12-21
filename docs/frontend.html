@@ -279,7 +279,7 @@ http.interceptors.response.use(async (res) =&gt; {
     <tbody>
       <tr><td>流量趋势</td><td><code>TrafficChart</code></td><td>上行 / 下行两条渐变面积图，按实例堆叠可切换</td></tr>
       <tr><td>节点延迟</td><td><code>LatencyChart</code></td><td>多折线（每节点一条，颜色取状态色）+ 当前值 / 均值 / 峰值表</td></tr>
-      <tr><td>可用性热力图</td><td><code>AvailabilityHeatmap</code></td><td>每条隧道一行 × 30 个时间桶，五档颜色（可用率越高越绿）<span class="st st-todo">待确认</span> 分档数值</td></tr>
+      <tr><td>可用性热力图</td><td><code>AvailabilityHeatmap</code></td><td>每条隧道一行 × 30 个时间桶，五档颜色（≥99 / ≥95 / ≥80 / &lt;50 / 无数据，阈值与<a href="monitoring.html">监控与告警</a>一致）</td></tr>
       <tr><td>状态时间线</td><td><code>StatusTimeline</code></td><td>自定义色带：在线（绿）/ 重连（橙）/ 不可用（红）/ 未采样（灰）</td></tr>
       <tr><td>进程资源</td><td>内嵌迷你曲线</td><td>StatCard 趋势线与实例详情的 CPU / 内存曲线</td></tr>
     </tbody>

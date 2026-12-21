@@ -18,7 +18,7 @@
     <thead><tr><th>交付物</th><th>内容</th><th>状态</th></tr></thead>
     <tbody>
       <tr><td>设计文档中心</td><td>概览 / 架构 / frp 引擎 / 基座接入 / 模块 / 数据库 / API / 监控 / 安全 / 前端 / 流程 / 开发环境 / 部署 / 本篇</td><td><span class="st st-done">已完成</span></td></tr>
-      <tr><td>高保真原型</td><td><code>prototype/</code>：14 个一级页面 + 3 个二级页面与全局组件，hash 路由、无构建步骤</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>高保真原型</td><td><code>prototype/</code>：13 个一级页面 + 3 个二级页面与全局组件，hash 路由、无构建步骤</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>NAS 资源认领</td><td>MySQL 库 <code>frpmanager_dev</code> / 账号、Redis DB 10，并在隔离规划登记</td><td><span class="st st-todo">待办</span></td></tr>
       <tr><td>后端工程</td><td>Django 工程、公共层 / system 域、frp 业务、engine</td><td><span class="st st-todo">待办</span></td></tr>
       <tr><td>前端工程</td><td>Vue 3 工程、全量页面按原型实现</td><td><span class="st st-todo">待办</span></td></tr>
@@ -35,7 +35,7 @@
       <tr><td><span class="st st-todo">M1</span> 配置引擎</td><td>四格式解析、预检、配置库与版本、派生配置与三道校验、frpc 程序管理（上传 / 下载 / 校验）</td><td>导入 → 版本 → 校验链路</td><td>任意一份购买的配置导入后「隧道名称逐字符一致」；<code>frpc verify</code> 通过；差异页只出现本地键</td><td>5–8 人日</td></tr>
       <tr><td><span class="st st-todo">M2</span> 进程引擎</td><td><code>run_engine</code> 守护、生命周期状态机、日志采集与事件、管理 API 轮询、WS 状态推送</td><td>实例可启停、可观测</td><td>启停重启可靠；<code>kill -9</code> frpc 后自动恢复；engine 重启不丢隧道；实例详情日志实时</td><td>5–8 人日</td></tr>
       <tr><td><span class="st st-todo">M3</span> 监控告警</td><td>三类探测、指标存储聚合、可用性、内置规则、通知渠道</td><td>告警闭环</td><td>停本地服务 / 断节点 / 停 frpc 分别触发对应规则并收到通知；恢复自动关闭</td><td>4–6 人日</td></tr>
-      <tr><td><span class="st st-todo">M4</span> 前端全量页面</td><td>按原型实现 14 个一级页面 + 3 个二级页面与全局组件</td><td>与原型一致的界面</td><td>与原型逐页对照；1440 / 1366 / 1280 三档宽度无整页滚动</td><td>8–12 人日</td></tr>
+      <tr><td><span class="st st-todo">M4</span> 前端全量页面</td><td>按原型实现 13 个一级页面 + 3 个二级页面与全局组件</td><td>与原型一致的界面</td><td>与原型逐页对照；1440 / 1366 / 1280 三档宽度无整页滚动</td><td>8–12 人日</td></tr>
       <tr><td><span class="st st-todo">M5</span> 部署与验收</td><td>Compose、Nginx、统一入口 <code>/frpmgr/</code>、备份脚本、上线清单</td><td>NAS 上线运行</td><td>NAS 上线并稳定运行 7 天</td><td>2–3 人日</td></tr>
     </tbody>
   </table>
@@ -64,7 +64,7 @@
     <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
     <tbody>
       <tr><td>四格式解析</td><td>tomlkit / PyYAML / json / configparser+键名映射 → <code>ParsedConfig</code>；报错只报行列号</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>配置库与版本</td><td>原件逐字节存储（SHA-256、0600、附件目录）、版本链</td><td>解析</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>配置库与版本</td><td>原件逐字节存储（SHA-256、0600、附件目录）、版本链、漂移巡检（每日核对在用版本的原件哈希，见<a href="frp-engine.html">frp 引擎设计</a>）</td><td>解析</td><td><span class="st st-todo">待办</span></td></tr>
       <tr><td>导入预检</td><td>必填 / 重名 / 冲突 / 程序匹配 / 敏感识别清单</td><td>解析、程序管理</td><td><span class="st st-todo">待办</span></td></tr>
       <tr><td>派生配置</td><td>叠加白名单 + 无损转换（非 TOML），生成算法与不变量断言</td><td>配置库</td><td><span class="st st-todo">待办</span></td></tr>
       <tr><td>三道校验</td><td>投影比对 + <code>frpc verify</code> + 运行时比对（第三道挂 M2）</td><td>派生配置</td><td><span class="st st-todo">待办</span></td></tr>
