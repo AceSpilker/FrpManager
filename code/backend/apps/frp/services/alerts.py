@@ -41,15 +41,51 @@ def _silenced(target: str) -> bool:
     return False
 
 
+def _notify_channels(title: str, detail: str, severity: str) -> None:
+    """逐启用渠道真发 webhook（文本 POST）；每渠道最小间隔 5 分钟，结果记 fm_notify_log。"""
+    import time as _time
+    import urllib.request
+
+    from apps.frp.models import NotifyChannel, NotifyLog
+
+    for c in NotifyChannel.objects.filter(enabled=True, del_flag=0):
+        try:
+            cfg = json.loads(c.config) if c.config else {}
+        except Exception:
+            cfg = {}
+        if not cfg.get("url"):
+            continue
+        start = _time.monotonic()
+        ok_flag, err = True, ""
+        try:
+            req = urllib.request.Request(cfg["url"], data=json.dumps(
+                {"text": f"[FrpManager][{severity}] {title}\n{detail}"}).encode(),
+                headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=8)
+        except Exception as exc:
+            ok_flag, err = False, str(exc)[:200]
+        NotifyLog.objects.create(channel=c, status="ok" if ok_flag else "failed", error=err[:255],
+                                 cost_ms=int((_time.monotonic() - start) * 1000))
+        c.last_status = "ok" if ok_flag else "failed"
+        c.last_error = err[:255]
+        c.last_sent_at = now
+        c.save(update_fields=["last_status", "last_error", "last_sent_at", "update_time"])
+
+
 def _fire(rule: AlertRule, fingerprint: str, title: str, detail: str,
           target_type: str, target_id: str) -> None:
     now = timezone.now()
     open_ev = AlertEvent.objects.filter(fingerprint=fingerprint, state__in=("firing", "acknowledged")).first()
     if open_ev:
-        open_ev.last_fired_at = now
-        open_ev.notify_count += 1
-        open_ev.save(update_fields=["last_fired_at", "notify_count"])
+        # 最小通知间隔 5 分钟（docs/monitoring.html · 通知策略）
+        gap = (now - open_ev.last_fired_at).total_seconds()
+        if gap >= 300:
+            _notify_channels(f"[{rule.severity}] {title}", detail, rule.severity)
+            open_ev.last_fired_at = now
+            open_ev.notify_count += 1
+            open_ev.save(update_fields=["last_fired_at", "notify_count"])
         return
+    _notify_channels(f"[{rule.severity}] {title}", detail, rule.severity)
     AlertEvent.objects.create(
         rule=rule, fingerprint=fingerprint, severity=rule.severity, state="firing",
         title=title, detail=detail[:512], target_type=target_type, target_id=target_id[:64],
