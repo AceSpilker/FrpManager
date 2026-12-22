@@ -38,7 +38,7 @@
             <thead>
               <tr>
                 <th>隧道</th><th>类型</th><th class="col-lg">所属实例</th><th class="col-lg">节点</th>
-                <th>本地地址</th><th>公网地址</th><th>状态</th><th style="width: 170px">操作</th>
+                <th>本地地址</th><th>公网地址</th><th>状态</th><th>公网入口</th><th style="width: 170px">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -53,6 +53,7 @@
                 <td class="mono ellipsis" style="max-width: 200px" :title="t.remote">{{ t.remote || '—' }}
                   <span v-if="t.remote" class="cp" title="复制" @click.stop="copy(t.remote)"><Icon name="copy" /></span></td>
                 <td><span class="pill" :class="'pill-' + tunPill[t.status]"><span class="dot" />{{ statusText[t.status] ?? t.status }}</span></td>
+                <td><span class="pill" :class="pubPill(t)"><span class="dot" />{{ pubText(t) }}</span></td>
                 <td>
                   <div class="actions">
                     <button class="btn btn-xs btn-ghost" @click.stop="probe(t)"><Icon name="signal" />探测</button>
@@ -88,7 +89,8 @@
         <Icon :name="drawer.status === 'ONLINE' ? 'check-circle' : drawer.status === 'UNKNOWN' ? 'info' : 'alert-triangle'" />
         <div><b>{{ statusText[drawer.status] ?? drawer.status }}</b><div v-if="drawer.statusErr">{{ drawer.statusErr }}</div>
           <div v-if="drawer.health && drawer.health.checkedAt">最近探测 {{ drawer.health.checkedAt }} ·
-            本地 {{ fmtProbe(drawer.health.localPortOpen) }} · 节点 {{ fmtProbe(drawer.health.nodeUp) }}</div></div>
+            本地 {{ fmtProbe(drawer.health.localPortOpen) }} · 节点 {{ fmtProbe(drawer.health.nodeUp) }}</div>
+          <div v-if="drawer.health && drawer.health.publicCheckedAt">公网入口 {{ fmtProbe(drawer.health.publicOk) }} · {{ drawer.health.publicCheckedAt }}（engine 每 60 秒巡检）</div></div>
       </div>
       <div class="kv">
         <div class="kv-item"><span>所属实例</span><b><a href="javascript:;" class="link" @click="$router.push(`/instances/${drawer.instanceId}`)">{{ drawer.instanceName }}</a></b></div>
@@ -158,6 +160,8 @@ function copy(text: string) {
 }
 
 const fmtProbe = (v: unknown) => v === true ? '通' : v === false ? '不通' : '未探测'
+const pubText = (t: TunnelRow) => t.health?.publicOk === undefined || t.health?.publicOk === null ? '未测' : t.health.publicOk ? '可达' : '不可达'
+const pubPill = (t: TunnelRow) => t.health?.publicOk === true ? 'pill-green' : t.health?.publicOk === false ? 'pill-red' : 'pill-gray'
 
 async function probe(t: TunnelRow) {
   const r = await probeTunnel(t.id).catch(() => null)

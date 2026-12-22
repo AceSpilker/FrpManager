@@ -87,7 +87,18 @@
           </div>
         </div>
 
-        <!-- 事件 -->
+        <!-- 监控 -->
+        <div v-else-if="tab === 'mon'">
+          <p class="muted" style="font-size:12.5px;margin-top:0">可用性采样（30 秒一次 · 最近 24 小时）——进程 CPU / 内存曲线在 M2 后半接入 psutil。</p>
+          <div v-for="(pts, key) in mon.series" :key="key" style="margin-bottom: 14px">
+            <b class="mono" style="font-size: 12.5px">{{ key }}</b>
+            <svg viewBox="0 0 600 80" style="width:100%;height:80px;background:#f6f9fc;border-radius:8px" preserveAspectRatio="none">
+              <polyline :points="sparkPath(pts)" fill="none" stroke="#0284c7" stroke-width="2" />
+            </svg>
+            <span class="muted" style="font-size:11.5px">平均可用 {{ avgOf(pts) }}</span>
+          </div>
+          <p v-if="!Object.keys(mon.series || {}).length" class="muted">采样积累中——engine 每小时聚合，24 小时后出曲线。</p>
+        </div>
         <table class="tbl" v-else>
           <thead><tr><th>时间</th><th>级别</th><th>类型</th><th>说明</th></tr></thead>
           <tbody>
@@ -109,8 +120,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
-import { derivedText, instanceDetailApi, instanceEvents, instanceLogs, instanceStatus, rawText, startInstance, stopInstance } from '@/api/frp'
-import { BizFail } from '@/utils/request'
+import { derivedText, instanceDetailApi, instanceEvents, instanceLogs, instanceStatus, rawText, reloadInstance, startInstance, stopInstance } from '@/api/frp'
+import { BizFail, request } from '@/utils/request'
 import { notify } from '@/utils/toast'
 
 const route = useRoute()
@@ -125,12 +136,33 @@ const tab = ref('ov')
 const tail = ref(true)
 let pollTimer: number | undefined
 
+const mon = ref<{ series: Record<string, { t: string; v: number }[]> }>({ series: {} })
+
+function sparkPath(pts: { t: string; v: number }[]) {
+  if (!pts.length) return ''
+  const w = 600, h = 70
+  return pts.map((p, i) => `${(i / Math.max(1, pts.length - 1)) * w},${h - p.v * h}`).join(' ')
+}
+function avgOf(pts: { v: number }[]) {
+  return pts.length ? Math.round((pts.reduce((a, p) => a + p.v, 0) / pts.length) * 100) + '%' : '—'
+}
+
 const tabs = computed(() => [
   { key: 'ov', label: '概览', count: 0 },
   { key: 'logs', label: '日志', count: logLines.value.length || 0 },
   { key: 'cfg', label: '配置', count: 0 },
+  { key: 'mon', label: '监控', count: 0 },
   { key: 'ev', label: '事件', count: events.value.length },
 ])
+function switchTab(key: string) {
+  tab.value = key
+  if (key === 'logs') loadLogs()
+  if (key === 'mon') loadMon()
+}
+async function loadMon() {
+  const r = await request({ url: `instances/${id}/monitor/`, method: 'GET' }).catch(() => null)
+  if (r) mon.value = r
+}
 const stateText: Record<string, string> = {
   RUNNING: '运行中', STARTING: '启动中', RECONNECTING: '重连中', STOPPED: '已停止',
   BACKOFF: '等待重启', CRASHED: '异常退出', ERROR: '启动失败', STOPPING: '停止中', UNKNOWN: '未知',
@@ -156,14 +188,8 @@ async function loadAll() {
 }
 
 async function loadLogs() {
-  if (tab.value !== 'logs') return
   const r = await instanceLogs(id)
   logLines.value = r.lines
-}
-
-function switchTab(key: string) {
-  tab.value = key
-  if (key === 'logs') loadLogs()
 }
 
 async function lifecycle(action: 'start' | 'stop') {

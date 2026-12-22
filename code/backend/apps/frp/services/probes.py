@@ -19,6 +19,17 @@ def tcp_open(host: str, port: int, timeout: float = 2.5) -> tuple[bool, int | No
         return False, None
 
 
+def merge_health(t: Tunnel, **kv) -> None:
+    """fm_tunnel.health 为多来源共享（本地探测/节点探测/公网探测），按键合并而不是整包覆盖。"""
+    try:
+        data = json.loads(t.health) if t.health else {}
+    except Exception:
+        data = {}
+    data.update(kv)
+    t.health = json.dumps(data, ensure_ascii=False)
+    t.save(update_fields=["health", "update_time"])
+
+
 def probe_nodes() -> None:
     from apps.frp.models import AlertRule
 
@@ -31,12 +42,42 @@ def probe_nodes() -> None:
         NodeProbeLog.objects.create(node=n, ok=ok, latency_ms=ms if ok else None)
 
 
+def probe_public_endpoints() -> None:
+    """公网入口探测 → health.publicOk：http(s) 隧道 GET 域名（任意响应即可达）；tcp/udp 测 serverAddr:remotePort。"""
+    import urllib.error
+    import urllib.request
+
+    for t in Tunnel.objects.filter(del_flag=0, enabled_in_config=True, kind="proxy"):
+        ok = None
+        try:
+            if t.type in ("http", "https") and t.domains_list:
+                domain = t.domains_list[0]
+                try:
+                    infos = socket.getaddrinfo(domain, None)
+                    ip = infos[0][4][0]
+                    import ipaddress as _ip
+
+                    if _ip.ip_address(ip).is_private or _ip.ip_address(ip).is_loopback:
+                        ok = False          # 域名解析到私网/回环：公网入口不可能从外网可达
+                    else:
+                        req = urllib.request.Request(f"{t.type}://{domain}", headers={"User-Agent": "FrpManager/0.1"})
+                        urllib.request.urlopen(req, timeout=4)
+                        ok = True
+                except urllib.error.HTTPError:
+                    ok = True          # 任意 HTTP 响应即可达（4xx/5xx 也算通）
+                except OSError:
+                    ok = False
+            elif t.remote_port and t.instance and t.instance.node:
+                ok, _ = tcp_open(t.instance.node.host, t.remote_port, timeout=2)
+        except Exception:
+            ok = False
+        if ok is not None:
+            merge_health(t, publicOk=ok, publicCheckedAt=timezone.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+
 def probe_local_ports() -> None:
     """对运行中实例的隧道探测本地端口 → fm_tunnel.health（不改变隧道状态本身）。"""
     for i in Instance.objects.filter(del_flag=0, state__in=("RUNNING", "RECONNECTING", "STARTING")):
         for t in Tunnel.objects.filter(instance=i, del_flag=0, local_port__isnull=False):
-            from apps.frp.services.checks import tcp_open
-
-            ok = tcp_open(t.local_ip or "127.0.0.1", t.local_port, timeout=1.0)
-            t.health = json.dumps({"localPortOpen": ok, "checkedAt": timezone.now().strftime("%Y-%m-%d %H:%M:%S")})
-            t.save(update_fields=["health", "update_time"])
+            ok, _ = tcp_open(t.local_ip or "127.0.0.1", t.local_port, timeout=1.0)
+            merge_health(t, localPortOpen=ok, checkedAt=timezone.now().strftime("%Y-%m-%d %H:%M:%S"))

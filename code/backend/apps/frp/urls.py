@@ -39,6 +39,8 @@ urlpatterns = [
     path("monitor/overview/", views.monitor_overview),
     path("monitor/availability/", views.tunnel_availability),
     path("monitor/series/", views.monitor_series),
+    path("monitor/events/", views.monitor_events),
+    path("instances/<int:instance_id>/monitor/", views.instance_monitor),
     path("settings/", views.settings_grouped),
     path("notifications/", views.channel_list_create),
     path("notifications/<int:channel_id>/", views.channel_detail),
@@ -59,4 +61,5 @@ urlpatterns = [
     path("nodes/", views.node_list),
     path("nodes/probe/", views.node_probe_all),
     path("nodes/<int:node_id>/", views.node_detail),
+    path("engine/status/", views.engine_status),
 ]

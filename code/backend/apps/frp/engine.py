@@ -92,6 +92,7 @@ class Engine:
         signal.signal(signal.SIGINT, self._graceful)
         last_admin_poll = 0.0
         last_probe = 0.0
+        last_public = 0.0
         while not self.stop_flag:
             try:
                 self.heartbeat()
@@ -108,6 +109,9 @@ class Engine:
                     probes.probe_local_ports()
                     metrics.sample()
                     alerts_mod.evaluate()
+                    if time.monotonic() - last_public >= 60:
+                        probes.probe_public_endpoints()
+                        last_public = time.monotonic()
                     if timezone.now().minute == 5 and not metrics._hourly_done.get(timezone.now().strftime("%Y%m%d%H")):
                         metrics.aggregate_hourly()
                         metrics._hourly_done[timezone.now().strftime("%Y%m%d%H")] = True

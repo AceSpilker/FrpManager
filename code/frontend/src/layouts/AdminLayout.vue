@@ -19,7 +19,7 @@
       </nav>
       <div class="side-foot">
         <div class="side-status">
-          <div class="ss-head"><span class="dot dot-amber pulse" />frp-engine 离线</div>
+          <div class="ss-head"><span class="dot" :class="eng.alive ? 'dot-green' : 'dot-amber pulse'" />frp-engine {{ eng.alive ? '在线' : '离线' }}</div>
           <div class="ss-row"><span>实例</span><b>{{ instTotal }} / 期望 {{ enabledTotal }}</b></div>
           <div class="ss-row"><span>基座 Prism</span><b style="color:var(--t3)">未连接</b></div>
         </div>
@@ -32,7 +32,9 @@
       <div class="tb-right">
         <div class="search"><Icon name="search" /><span>搜索实例、隧道、节点、配置…</span><kbd>⌘K</kbd></div>
         <button class="btn btn-primary" @click="$router.push('/import')"><Icon name="plus" />导入配置</button>
-        <button class="icon-btn" title="告警通知"><Icon name="bell" /><span class="dot-badge" /></button>
+        <button class="icon-btn" title="告警通知" @click="$router.push('/alerts')">
+          <Icon name="bell" /><span v-if="eng.alertsFiring > 0" class="dot-badge" :title="`${eng.alertsFiring} 条告警待处理`" />
+        </button>
         <div class="user" @click="doLogout" title="退出登录">
           <div class="avatar">{{ (store.info?.nickname || store.info?.userName || '?').slice(0, 1) }}</div>
           <div class="user-text">
@@ -49,11 +51,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
-import { listInstances } from '@/api/frp'
+import { engineStatus, listInstances } from '@/api/frp'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
@@ -62,6 +64,8 @@ const router = useRouter()
 const mini = ref(false)
 const instTotal = ref(0)
 const enabledTotal = ref(0)
+const eng = reactive({ alive: false, hbAt: null as string | null, pid: null as number | null, alertsFiring: 0 })
+let hbTimer: number | undefined
 
 const groupLabel = computed(() => {
   const seg = '/' + (route.path.split('/')[1] || '')
@@ -77,7 +81,14 @@ onMounted(async () => {
     instTotal.value = rows.length
     enabledTotal.value = rows.filter(r => r.enabled).length
   } catch { /* viewer 无权限时静默 */ }
+  const hb = await engineStatus().catch(() => null)
+  if (hb) Object.assign(eng, hb)
+  hbTimer = window.setInterval(async () => {
+    const s = await engineStatus().catch(() => null)
+    if (s) Object.assign(eng, s)
+  }, 15000)
 })
+onUnmounted(() => window.clearInterval(hbTimer))
 
 async function doLogout() {
   await store.logout()

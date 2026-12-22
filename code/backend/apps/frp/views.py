@@ -5,6 +5,7 @@ from pathlib import Path
 
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
 
 from apps.common.exceptions import BizError
 from apps.common.permissions import HasPerm
@@ -397,6 +398,7 @@ def tunnel_list(request):
             "instanceId": i.id if i else None, "instanceName": i.name if i else "—",
             "instanceState": i.state if i else None,
             "nodeName": node.name if node else "—", "enabled": t.enabled_in_config,
+            "health": json.loads(t.health) if t.health else {},
         })
     return ok(rows)
 
@@ -443,8 +445,9 @@ def tunnel_probe(request, tunnel_id):
     if node:
         node_ok = tcp_open(node.host, node.port, timeout=2)
     checked = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
-    t.health = json.dumps({"localPortOpen": local_ok, "nodeUp": node_ok, "checkedAt": checked})
-    t.save(update_fields=["health", "update_time"])
+    from apps.frp.services.probes import merge_health
+
+    merge_health(t, localPortOpen=local_ok, nodeUp=node_ok, checkedAt=checked)
     if local_ok is False:
         InstanceEvent.log(i, level="warn", kind="proxy", code="LOCAL_DOWN",
                           message=f"[{t.name}] 本地服务未监听（{t.local_ip}:{t.local_port}）")
@@ -1372,3 +1375,49 @@ def monitor_availability(request):
     from apps.frp.services.metrics import availability_by_tunnel
 
     return ok(availability_by_tunnel(days=1))
+
+
+# ---------- 实例监控曲线 / 跨实例事件流 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def instance_monitor(request, instance_id):
+    """实例与隧道的采样序列（增强模式 30s 采样）：供详情页监控曲线。"""
+    from apps.frp.models import MetricSample, Tunnel
+
+    i = _instance_or_404(instance_id)
+    since = timezone.now() - timezone.timedelta(hours=24)
+    series = {"inst_up": []}
+    rows = (MetricSample.objects.filter(target_type="instance", target_id=str(i.id),
+                                        metric="inst_up", sampled_at__gte=since).order_by("sampled_at"))
+    series["inst_up"] = [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in rows]
+    for t in Tunnel.objects.filter(instance=i, del_flag=0):
+        rows = (MetricSample.objects.filter(target_type="tunnel", target_id=str(t.id),
+                                            metric="tunnel_up", sampled_at__gte=since).order_by("sampled_at"))
+        series[f"tunnel:{t.name}"] = [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in rows]
+    return ok({"series": series,
+               "note": "采样自 engine 30s 巡检；进程 CPU / 内存曲线需 psutil（M2 后半接入）"})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def monitor_events(request):
+    """跨实例最近事件流（仪表盘时间线）。"""
+    from apps.frp.models import InstanceEvent
+
+    rows = [{"id": e.id, "time": e.occurred_at.strftime("%m-%d %H:%M:%S"), "level": e.level,
+             "kind": e.kind, "code": e.code, "instance": e.instance.name, "msg": e.message}
+            for e in InstanceEvent.objects.select_related("instance").order_by("-occurred_at")[:15]]
+    return ok(rows)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def engine_status(request):
+    """布局侧栏/铃铛用的轻量状态：engine 心跳 + 告警 firing 数。"""
+    alive = _engine_alive()
+    hb = EngineHeartbeat.objects.first()
+    firing = AlertEvent.objects.filter(state__in=("firing", "acknowledged")).count()
+    return ok({"alive": alive,
+               "hbAt": hb.hb_at.strftime("%m-%d %H:%M:%S") if hb else None,
+               "pid": hb.pid if hb else None,
+               "alertsFiring": firing})

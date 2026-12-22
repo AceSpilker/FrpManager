@@ -111,6 +111,7 @@ export interface TunnelRow {
   status: string; statusErr: string; local: string; remote: string; subdomain: string
   domains: string[]; instanceId: number | null; instanceName: string; instanceState: string | null
   nodeName: string; enabled: boolean
+  health?: { localPortOpen?: boolean | null; nodeUp?: boolean | null; publicOk?: boolean | null; checkedAt?: string; publicCheckedAt?: string }
 }
 export const listTunnels = () => request<TunnelRow[]>({ url: 'tunnels/', method: 'GET' })
 export const probeTunnel = (id: number) =>
@@ -132,6 +133,29 @@ export interface Overview {
   engine: string
 }
 export const monitorOverview = () => request<Overview>({ url: 'monitor/overview/', method: 'GET' })
+
+export interface EngineStatus { alive: boolean; hbAt: string | null; pid: number | null; alertsFiring: number }
+export const engineStatus = () => request<EngineStatus>({ url: 'engine/status/', method: 'GET', silent: true })
+
+export const monitorSeries = (q: { target_type?: string; target_id?: number | string; metric?: string; hours?: number }) =>
+  request<{ points: { t: string; v: number }[] }>({ url: 'monitor/series/', method: 'GET', params: q, silent: true })
+
+export interface EventRow { id: number; time: string; level: string; kind: string; code: string; instance: string; msg: string }
+export const monitorEvents = () => request<EventRow[]>({ url: 'monitor/events/', method: 'GET', silent: true })
+
+export interface NodeRow {
+  id: number; name: string; host: string; port: number; providerType: string; providerName: string
+  region: string; tls: boolean; status: string; latencyMs: number | null; instances: number; tunnels: number
+  expireAt: string | null; series: { ok: boolean; ms: number; t: string }[]
+}
+export const listNodes = () => request<NodeRow[]>({ url: 'nodes/', method: 'GET', silent: true })
+
+export interface AlertEventRow {
+  id: number; severity: string; state: string; title: string; detail: string; target: string
+  rule: string; since: string; last: string; notify: number; ackBy: string; ackNote: string
+}
+export const alertEvents = () => request<AlertEventRow[]>({ url: 'alerts/events/', method: 'GET', silent: true })
+export const ackAlert = (id: number) => request({ url: `alerts/events/${id}/ack/`, method: 'POST', data: { note: '' }, silent: true })
 
 export const auditOperations = () =>
   request<{ id: number; time: string; user: string; module: string; action: string; ok: boolean; ip: string; traceId: string }[]>({
