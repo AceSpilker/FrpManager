@@ -3,6 +3,8 @@ import json
 
 from django.core.management.base import BaseCommand
 
+from apps.frp.services.alerts import BUILTIN_RULES
+from apps.frp.models import AlertRule
 from apps.system.models import Role, Setting
 from apps.system.permissions import BUILTIN_ROLES
 
@@ -55,6 +57,12 @@ class Command(BaseCommand):
                 key=key, defaults={"value": value, "kind": kind, "name": name, "is_public": is_public},
             )
             created_settings += int(created)
+        created_rules = 0
+        for code, name, sev, desc in BUILTIN_RULES:
+            _, created_ = AlertRule.objects.get_or_create(
+                code=code, defaults={"name": name, "severity": sev, "cond": desc, "enabled": True})
+            created_rules += int(created_)
         self.stdout.write(self.style.SUCCESS(
-            f"内置角色 {len(BUILTIN_ROLES)} 个（新建 {created_roles}），参数 {created_settings} 条新建"
+            f"内置角色 {len(BUILTIN_ROLES)} 个（新建 {created_roles}），参数 {created_settings} 条新建，"
+            f"告警规则 {created_rules} 条新建"
         ))

@@ -189,6 +189,72 @@ class Tunnel(BaseModel):
             return []
 
 
+class AlertRule(BaseModel):
+    """fm_alert_rule：内置规则（code 对齐 docs/monitoring.html），可停用可改阈值，不可删除。"""
+
+    code = models.CharField(max_length=32, unique=True)
+    name = models.CharField(max_length=64)
+    severity = models.CharField(max_length=8, default="warn")            # critical/warn/info
+    cond = models.CharField(max_length=128, blank=True, default="")      # 人类可读的条件描述
+    scope = models.CharField(max_length=16, default="全部")               # 全部实例/隧道/节点/配置/系统
+    enabled = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = "fm_alert_rule"
+
+    def __str__(self):
+        return self.code
+
+
+class AlertEvent(models.Model):
+    """fm_alert_event：触发即写；恢复自动判定；确认只记录。"""
+
+    rule = models.ForeignKey(AlertRule, on_delete=models.CASCADE, db_column="rule_id")
+    fingerprint = models.CharField(max_length=128, db_index=True)
+    severity = models.CharField(max_length=8)
+    state = models.CharField(max_length=16, default="firing")            # firing/acknowledged/resolved
+    title = models.CharField(max_length=64)
+    detail = models.CharField(max_length=512, blank=True, default="")
+    target_type = models.CharField(max_length=16, default="instance")
+    target_id = models.CharField(max_length=64, blank=True, default="")
+    first_fired_at = models.DateTimeField(default=timezone.now)
+    last_fired_at = models.DateTimeField(default=timezone.now)
+    resolved_at = models.DateTimeField(null=True)
+    ack_by = models.CharField(max_length=64, blank=True, default="")
+    ack_at = models.DateTimeField(null=True)
+    ack_note = models.CharField(max_length=255, blank=True, default="")
+    notify_count = models.IntegerField(default=0)
+
+    class Meta:
+        db_table = "fm_alert_event"
+        indexes = [models.Index(fields=["state", "severity"])]
+
+    def open(cls_=None):
+        return cls.objects == None  # placeholder removed below
+
+
+class AlertSilence(BaseModel):
+    match = models.TextField(default="{}")                                # {targetType, targetId}
+    until = models.DateTimeField()
+    created_by = models.CharField(max_length=64, blank=True, default="")
+    note = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        db_table = "fm_alert_silence"
+
+
+class NodeProbeLog(models.Model):
+    """节点探测记录（最近 N 次用于延迟曲线）。"""
+
+    node = models.ForeignKey(Node, on_delete=models.CASCADE, db_column="node_id")
+    ok = models.BooleanField()
+    latency_ms = models.IntegerField(null=True)
+    probed_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "fm_node_probe"
+
+
 class EngineHeartbeat(models.Model):
     """engine 心跳单例（无 Redis 的开发回退通道；生产同时写 frpmgr:engine:hb）。"""
 

@@ -91,6 +91,7 @@ class Engine:
         signal.signal(signal.SIGTERM, self._graceful)
         signal.signal(signal.SIGINT, self._graceful)
         last_admin_poll = 0.0
+        last_probe = 0.0
         while not self.stop_flag:
             try:
                 self.heartbeat()
@@ -99,6 +100,14 @@ class Engine:
                 if time.monotonic() - last_admin_poll >= 5:
                     self.poll_admin_apis()
                     last_admin_poll = time.monotonic()
+                if time.monotonic() - last_probe >= 30:
+                    from apps.frp.services import probes
+                    from apps.frp.services import alerts as alerts_mod
+
+                    probes.probe_nodes()
+                    probes.probe_local_ports()
+                    alerts_mod.evaluate()
+                    last_probe = time.monotonic()
             except Exception:
                 log.exception("engine loop error")
             connection.close_if_unusable_or_obsolete()   # 长连接进程：清理不可用的连接

@@ -12,7 +12,8 @@ from apps.common.responses import ok
 from django.conf import settings as dj_settings
 from django.db import transaction
 
-from .models import Binary, Config, ConfigVersion, Instance, InstanceEvent, Tunnel
+from .models import (AlertEvent, AlertRule, Binary, Config, ConfigVersion, EngineHeartbeat,
+                     Instance, InstanceEvent, Node, NodeProbeLog, Tunnel)
 from .services import derived as derived_mod
 from .services import fetch as fetch_mod
 from .services import parsers as parsers_mod
@@ -928,3 +929,243 @@ def binary_latest(request):
         "defaultVersion": default.version if default else None,
         "updateAvailable": bool(latest and (not default or default.version != latest.get("version"))),
     })
+
+
+# ---------- 监控中心 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def monitor_overview(request):
+    from django.core.cache import cache
+
+    instances = Instance.objects.filter(del_flag=0)
+    tunnels = Tunnel.objects.filter(del_flag=0, enabled_in_config=True)
+    nodes = Node.objects.filter(del_flag=0)
+    firing = AlertEvent.objects.filter(state__in=("firing", "acknowledged"))
+    from apps.frp.models import ConfigVersion
+
+    drift = ConfigVersion.objects.filter(drift=True, del_flag=0).count()
+    default_bin = Binary.objects.filter(is_default=True, del_flag=0).first()
+    latest_setting = None
+    from apps.system.models import Setting
+
+    try:
+        s = Setting.objects.filter(key="binary.latestStable").first()
+        latest_setting = json.loads(s.value) if s else None
+    except Exception:
+        latest_setting = None
+    return ok({
+        "instances": {"total": instances.count(), "running": instances.filter(state__in=("RUNNING", "RECONNECTING")).count(),
+                      "enabled": instances.filter(enabled=True).count(),
+                      "trouble": instances.filter(enabled=True).exclude(state__in=("RUNNING", "RECONNECTING")).count()},
+        "tunnels": {"total": tunnels.count(), "online": tunnels.filter(status="ONLINE").count(),
+                    "bad": tunnels.filter(status__in=("OFFLINE", "START_ERROR", "CHECK_FAILED")).count()},
+        "nodes": {"total": nodes.count(), "reachable": nodes.filter(status="reachable").count()},
+        "alerts": {"firing": firing.count(), "critical": firing.filter(severity="critical").count()},
+        "driftConfigs": drift,
+        "frpcDefault": default_bin.version if default_bin else None,
+        "frpcLatest": latest_setting,
+    })
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def tunnel_availability(request):
+    """每条隧道一行：当前状态 + 本地端口探测（简化可用率）。"""
+    rows = []
+    for t in Tunnel.objects.filter(del_flag=0, enabled_in_config=True).select_related("instance", "instance__node"):
+        rows.append({
+            "id": t.id, "name": t.name, "instance": t.instance.name, "node": t.instance.node.name if t.instance.node else "—",
+            "type": t.type, "status": t.status, "remote": t.remote_addr,
+        })
+    return ok(rows)
+
+
+# ---------- 告警 ----------
+@api_view(["GET", "POST"])
+@permission_classes([HasPerm("frp:alert:list")])
+def alert_events(request):
+    if request.method == "POST":   # 批量确认 {ids, note}
+        ids = _body(request).get("ids") or []
+        note = str(_body(request).get("note", ""))
+        AlertEvent.objects.filter(id__in=ids, state__in=("firing", "acknowledged")).update(
+            state="acknowledged", ack_by=request.user.username, ack_at=timezone.now(), ack_note=note[:255])
+        return ok({"acked": len(ids)})
+    state = request.GET.get("state", "")
+    qs = AlertEvent.objects.all().order_by("-last_fired_at")
+    if state:
+        qs = qs.filter(state=state)
+    rows = [{"id": e.id, "severity": e.severity, "state": e.state, "title": e.title,
+             "detail": e.detail, "target": e.target_id, "rule": e.rule.code,
+             "since": e.first_fired_at.strftime("%H:%M"), "last": e.last_fired_at.strftime("%H:%M"),
+             "notify": e.notify_count, "ackBy": e.ack_by, "ackNote": e.ack_note}
+            for e in qs[:200]]
+    return ok(rows)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:alert:ack")])
+def alert_ack(request, event_id):
+    from datetime import timedelta
+
+    e = AlertEvent.objects.filter(id=event_id).first()
+    if e is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    body = _body(request)
+    e.state = "acknowledged"
+    e.ack_by = request.user.username
+    e.ack_at = timezone.now()
+    e.ack_note = str(body.get("note", ""))[:255]
+    e.save(update_fields=["state", "ack_by", "ack_at", "ack_note", "update_time"])
+    return ok({"id": e.id, "state": e.state})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:alert:ack")])
+def alert_resolve(request, event_id):
+    from datetime import timedelta
+
+    e = AlertEvent.objects.filter(id=event_id).first()
+    if e is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    e.state = "resolved"
+    e.resolved_at = timezone.now()
+    e.save(update_fields=["state", "resolved_at", "update_time"])
+    return ok({"id": e.id, "state": "resolved"})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:alert:list")])
+def alert_rules(request):
+    from apps.frp.services.alerts import BUILTIN_RULES
+
+    rows = []
+    for r in AlertRule.objects.filter(del_flag=0).order_by("id"):
+        meta = next((m for m in BUILTIN_RULES if m[0] == r.code), None)
+        rows.append({"id": r.id, "code": r.code, "name": r.name, "desc": meta[3] if meta else r.name,
+                     "cond": r.cond if r.cond else (meta[3] if meta else ""), "severity": r.severity,
+                     "enabled": r.enabled, "builtin": meta is not None})
+    return ok(rows)
+
+
+@api_view(["PATCH"])
+@permission_classes([HasPerm("frp:alert:manage")])
+def alert_rule_patch(request, code):
+    r = AlertRule.objects.filter(code=code, del_flag=0).first()
+    if r is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    body = _body(request)
+    if "enabled" in body:
+        r.enabled = bool(body["enabled"])
+    if "severity" in body:
+        r.severity = str(body["severity"])
+    r.save(update_fields=["enabled", "severity", "update_time"])
+    return ok({"code": r.code, "enabled": r.enabled, "severity": r.severity})
+
+
+@api_view(["GET", "POST"])
+@permission_classes([HasPerm("frp:alert:ack")])
+def silence_list_create(request):
+    from datetime import timedelta
+
+    from apps.frp.models import AlertSilence
+
+    if request.method == "POST":
+        body = _body(request)
+        hours = int(body.get("hours", 24))
+        s = AlertSilence.objects.create(
+            match=json.dumps({"targetType": body.get("targetType", ""), "targetId": str(body.get("targetId", ""))}),
+            until=timezone.now() + timedelta(hours=hours),
+            created_by=request.user.username, note=str(body.get("note", ""))[:255])
+        return ok({"id": s.id})
+    rows = [{"id": x.id, "match": json.loads(x.match), "until": x.until.strftime("%m-%d %H:%M"),
+             "by": x.created_by, "note": x.note} for x in AlertSilence.objects.filter(del_flag=0).order_by("-id")[:50]]
+    return ok(rows)
+
+
+@api_view(["DELETE"])
+@permission_classes([HasPerm("frp:alert:ack")])
+def silence_delete(request, silence_id):
+    from apps.frp.models import AlertSilence
+
+    AlertSilence.objects.filter(id=silence_id, del_flag=0).delete()
+    return ok({"id": silence_id, "deleted": True})
+
+
+# ---------- 日志中心 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:log:view")])
+def logs_frpc(request):
+    """跨实例 frpc 日志：按实例聚合最近行。?lines=200&instance_id= 可选。"""
+    from pathlib import Path
+
+    from apps.frp.models import Instance
+
+    n = min(int(request.GET.get("lines", 200) or 200), 1000)
+    iid = request.GET.get("instance_id", "")
+    groups = []
+    for i in Instance.objects.filter(del_flag=0):
+        if iid and str(i.id) != iid:
+            continue
+        f = Path(settings_data_dir()) / "logs" / "frpc" / f"{i.id}.log"
+        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[-n:] if f.exists() else []
+        groups.append({"instanceId": i.id, "instanceName": i.name, "lines": lines})
+    return ok(groups)
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:log:view")])
+def logs_system(request):
+    from pathlib import Path
+
+    f = Path(settings_data_dir()) / "logs" / "app.log"
+    n = min(int(request.GET.get("lines", 200) or 200), 1000)
+    lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[-n:] if f.exists() else []
+    return ok({"lines": lines})
+
+
+# ---------- 节点 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:node:list")])
+def node_list(request):
+    rows = []
+    for n in Node.objects.filter(del_flag=0).order_by("id"):
+        insts = Instance.objects.filter(node=n, del_flag=0)
+        tcount = Tunnel.objects.filter(instance__in=insts, del_flag=0).count()
+        probes = NodeProbeLog.objects.filter(node=n).order_by("-probed_at")[:20]
+        rows.append({"id": n.id, "name": n.name or n.host, "host": n.host, "port": n.port,
+                     "providerType": n.provider_type, "providerName": n.provider_name,
+                     "region": n.region, "tls": n.tls_enabled,
+                     "status": n.status, "latencyMs": n.latency_ms,
+                     "instances": insts.count(), "tunnels": tcount,
+                     "expireAt": n.expire_at.strftime("%Y-%m-%d") if n.expire_at else None,
+                     "series": [{"ok": p.ok, "ms": p.latency_ms, "t": p.probed_at.strftime("%H:%M")} for p in reversed(probes)]})
+    return ok(rows)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:node:probe")])
+def node_probe_all(request):
+    """批量探测（{ids: []} 空 = 全部），同步执行并返回结果。"""
+    from apps.frp.services.probes import probe_nodes
+
+    probe_nodes()
+    return ok({"probed": Node.objects.filter(del_flag=0).count()})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:node:view")])
+def node_detail(request, node_id):
+    n = Node.objects.filter(id=node_id, del_flag=0).first()
+    if n is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    insts = Instance.objects.filter(node=n, del_flag=0)
+    tunnels = Tunnel.objects.filter(instance__in=insts, del_flag=0)
+    probes = NodeProbeLog.objects.filter(node=n).order_by("-probed_at")[:30]
+    return ok({"id": n.id, "name": n.name or n.host, "host": n.host, "port": n.port,
+               "providerType": n.provider_type, "providerName": n.provider_name, "region": n.region,
+               "tls": n.tls_enabled, "status": n.status, "latencyMs": n.latency_ms,
+               "expireAt": n.expire_at.strftime("%Y-%m-%d") if n.expire_at else None,
+               "note": n.note,
+               "instances": [{"id": i.id, "name": i.name, "state": i.state} for i in insts],
+               "tunnels": tunnels.count(),
+               "series": [{"ok": p.ok, "ms": p.latency_ms, "t": p.probed_at.strftime("%H:%M")} for p in reversed(probes)]})

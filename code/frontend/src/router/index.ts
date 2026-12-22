@@ -20,6 +20,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'configs/:id', component: () => import('@/views/ConfigDetail.vue'), meta: { title: '配置详情' } },
       { path: 'instances/:id', component: () => import('@/views/InstanceDetail.vue'), meta: { title: '实例详情' } },
       { path: 'instances', component: () => import('@/views/Instances.vue'), meta: { title: '实例' } },
+      { path: 'monitoring', component: () => import('@/views/Monitoring.vue'), meta: { title: '监控中心' } },
+      { path: 'alerts', component: () => import('@/views/Alerts.vue'), meta: { title: '告警' } },
+      { path: 'logs', component: () => import('@/views/LogsCenter.vue'), meta: { title: '日志中心' } },
+      { path: 'nodes', component: () => import('@/views/Nodes.vue'), meta: { title: '节点' } },
       { path: 'binaries', component: () => import('@/views/Binaries.vue'), meta: { title: 'frpc 程序' } },
       {
         path: ':page',
