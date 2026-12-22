@@ -255,6 +255,64 @@ class NodeProbeLog(models.Model):
         db_table = "fm_node_probe"
 
 
+class NotifyChannel(BaseModel):
+    """fm_notify_channel：通知渠道；配置字段全部加密存储（M1.1 接主密钥，暂明文占位）。"""
+
+    name = models.CharField(max_length=64, unique=True)
+    type = models.CharField(max_length=16, default="webhook")       # email/webhook/wecom/dingtalk/feishu/bark/telegram
+    config = models.TextField(default="{}")                          # URL / SMTP 等配置
+    enabled = models.BooleanField(default=True)
+    last_status = models.CharField(max_length=16, blank=True, default="")
+    last_error = models.CharField(max_length=255, blank=True, default="")
+    last_sent_at = models.DateTimeField(null=True)
+
+    unique_rewrite_fields = ["name"]
+
+    class Meta:
+        db_table = "fm_notify_channel"
+
+
+class NotifyLog(models.Model):
+    channel = models.ForeignKey(NotifyChannel, on_delete=models.CASCADE, db_column="channel_id")
+    event_key = models.CharField(max_length=64, blank=True, default="")
+    status = models.CharField(max_length=8, default="ok")
+    error = models.CharField(max_length=255, blank=True, default="")
+    cost_ms = models.IntegerField(default=0)
+    create_time = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "fm_notify_log"
+
+
+class MetricSample(BaseModel):
+    """指标环形缓冲的落盘形态（48h 保留，每日清理）。"""
+
+    target_type = models.CharField(max_length=16)   # node/instance/tunnel
+    target_id = models.CharField(max_length=64)
+    metric = models.CharField(max_length=32)
+    val = models.FloatField()
+    sampled_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "fm_metric_sample"
+        indexes = [models.Index(fields=["target_type", "target_id", "metric", "-sampled_at"])]
+
+
+class MetricHourly(BaseModel):
+    target_type = models.CharField(max_length=16)
+    target_id = models.CharField(max_length=64)
+    metric = models.CharField(max_length=32)
+    t = models.DateTimeField()
+    val_avg = models.FloatField(default=0)
+    val_max = models.FloatField(default=0)
+    val_min = models.FloatField(default=0)
+    sample_count = models.IntegerField(default=0)
+
+    class Meta:
+        db_table = "fm_metric_hourly"
+        unique_together = ("target_type", "target_id", "metric", "t")
+
+
 class EngineHeartbeat(models.Model):
     """engine 心跳单例（无 Redis 的开发回退通道；生产同时写 frpmgr:engine:hb）。"""
 

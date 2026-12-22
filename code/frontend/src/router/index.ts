@@ -23,6 +23,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'monitoring', component: () => import('@/views/Monitoring.vue'), meta: { title: '监控中心' } },
       { path: 'alerts', component: () => import('@/views/Alerts.vue'), meta: { title: '告警' } },
       { path: 'logs', component: () => import('@/views/LogsCenter.vue'), meta: { title: '日志中心' } },
+      { path: 'settings', component: () => import('@/views/Settings.vue'), meta: { title: '系统设置' } },
       { path: 'audit', component: () => import('@/views/Audit.vue'), meta: { title: '审计日志' } },
       { path: 'members', component: () => import('@/views/Members.vue'), meta: { title: '成员与角色' } },
       { path: 'nodes', component: () => import('@/views/Nodes.vue'), meta: { title: '节点' } },

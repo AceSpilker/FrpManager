@@ -101,12 +101,16 @@ class Engine:
                     self.poll_admin_apis()
                     last_admin_poll = time.monotonic()
                 if time.monotonic() - last_probe >= 30:
-                    from apps.frp.services import probes
                     from apps.frp.services import alerts as alerts_mod
+                    from apps.frp.services import metrics, probes
 
                     probes.probe_nodes()
                     probes.probe_local_ports()
+                    metrics.sample()
                     alerts_mod.evaluate()
+                    if timezone.now().minute == 5 and not metrics._hourly_done.get(timezone.now().strftime("%Y%m%d%H")):
+                        metrics.aggregate_hourly()
+                        metrics._hourly_done[timezone.now().strftime("%Y%m%d%H")] = True
                     last_probe = time.monotonic()
             except Exception:
                 log.exception("engine loop error")

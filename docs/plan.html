@@ -97,10 +97,10 @@
     <tbody>
       <tr><td>三类探测</td><td>本地服务 / 节点探测在 engine 30s 循环内实现（公网入口探测待接）；节点延迟采样入 fm_node_probe</td><td>M0</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>指标存储聚合</td><td>Redis 环形缓冲（48h）+ 小时 / 日聚合落 MySQL</td><td>探测</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>可用性</td><td>可用率计算、监控中心数据接口</td><td>聚合</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>可用性</td><td>采样（30s tunnel_up）+ 可用率计算 + 监控中心数据接口已实现；小时聚合任务在 engine 内调度</td><td>聚合</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>内置告警规则</td><td>6 条内置规则已实现并种子（实例未运行 / 登录失败 / 隧道离线 / 节点不可达 / 配置漂移 / 引擎相关），可停用可改级别</td><td>聚合</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>告警事件</td><td>触发 / 恢复 / 确认 / 静默模型与 API 已实现（fingerprint + 状态流转 + 静默匹配）</td><td>规则</td><td><span class="st st-done">已完成</span></td></tr>
-      <tr><td>通知渠道</td><td>Webhook + 邮件，发送记录与重试</td><td>告警事件</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>通知渠道</td><td>渠道 CRUD（fm_notify_channel）+ 测试发送（webhook 真发）；邮件 SMTP 接入待做</td><td>告警事件</td><td><span class="st st-doing">进行中</span></td></tr>
       <tr><td>M3 验收</td><td>三类故障注入分别触发对应规则，恢复自动关闭</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>
   </table>

@@ -1222,3 +1222,153 @@ def member_set_roles(request, member_id):
         if role:
             UserRole.objects.get_or_create(user=u, role=role)
     return ok({"id": u.id, "roles": u.role_codes()})
+
+
+# ---------- 设置（分组读写） ----------
+SETTING_GROUPS = {
+    "common": ["common.systemName", "common.publicUrl"],
+    "engine": ["engine.defaultRunMode", "engine.expectKeepRunning", "engine.backoffMaxMinutes", "engine.adminPortPool"],
+    "monitor": ["monitor.nodeProbeSeconds", "monitor.localProbeEnabled", "monitor.publicProbeEnabled",
+                "monitor.keepRawHours", "monitor.keepHourlyDays", "monitor.keepDailyDays"],
+    "notify": ["notify.minGapMinutes", "notify.aggregateWindowSeconds"],
+    "security": ["security.sessionHours", "security.localLoginEnabled", "security.lockThreshold",
+                 "security.auditKeepDays", "security.revealRoles"],
+    "binary": ["binary.mirrorEnabled"],
+}
+
+
+@api_view(["GET", "PATCH"])
+@permission_classes([HasPerm("frp:setting:view")])
+def settings_grouped(request):
+    from apps.system.models import Setting
+
+    if request.method == "PATCH":
+        if not request.user.has_perm("frp:setting:manage"):
+            raise BizError("AUTH.NO_PERMISSION", 403)
+        body = _body(request)
+        items = body.get("items") or []
+        for it in items:
+            st = Setting.objects.filter(key=it.get("key")).first()
+            if st and "value" in it:
+                st.value = json.dumps(it["value"]) if not isinstance(it["value"], str) else it["value"]
+                st.save(update_fields=["value", "update_time"])
+        return ok({"updated": len(items)})
+    group = request.GET.get("group", "")
+    keys = SETTING_GROUPS.get(group, []) if group else [k for ks in SETTING_GROUPS.values() for k in ks]
+    rows = []
+    for k in keys:
+        st = Setting.objects.filter(key=k).first()
+        if st:
+            rows.append({"key": st.key, "value": st.typed(), "kind": st.kind, "name": st.name, "group": group or "all"})
+    return ok(rows)
+
+
+# ---------- 通知渠道 ----------
+def _channel_row(c) -> dict:
+    return {"id": c.id, "name": c.name, "type": c.type, "enabled": c.enabled,
+            "config": json.loads(c.config) if c.config else {}, "lastStatus": c.last_status,
+            "lastError": c.last_error[:120], "lastSentAt": c.last_sent_at.strftime("%m-%d %H:%M") if c.last_sent_at else None}
+
+
+@api_view(["GET", "POST"])
+@permission_classes([HasPerm("frp:alert:manage")])
+def channel_list_create(request):
+    from apps.frp.models import NotifyChannel
+
+    if request.method == "POST":
+        body = _body(request)
+        if not body.get("name") or not body.get("type"):
+            raise BizError("SYS.PARAM_INVALID", 422)
+        c = NotifyChannel.objects.create(
+            name=str(body["name"]), type=str(body["type"]),
+            config=json.dumps(body.get("config", {}), ensure_ascii=False), enabled=bool(body.get("enabled", True)))
+        return ok(_channel_row(c))
+    rows = [_channel_row(c) for c in NotifyChannel.objects.filter(del_flag=0).order_by("id")]
+    return ok(rows)
+
+
+@api_view(["PATCH", "DELETE"])
+@permission_classes([HasPerm("frp:alert:manage")])
+def channel_detail(request, channel_id):
+    from apps.frp.models import NotifyChannel
+
+    c = NotifyChannel.objects.filter(id=channel_id, del_flag=0).first()
+    if c is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    if request.method == "DELETE":
+        c.delete()
+        return ok({"id": channel_id, "deleted": True})
+    body = _body(request)
+    if "name" in body:
+        c.name = str(body["name"])
+    if "type" in body:
+        c.type = str(body["type"])
+    if "config" in body:
+        c.config = json.dumps(body["config"], ensure_ascii=False)
+    if "enabled" in body:
+        c.enabled = bool(body["enabled"])
+    c.save()
+    return ok(_channel_row(c))
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:alert:manage")])
+def channel_test(request, channel_id):
+    """测试发送：webhook 真发 POST（其余类型记发送日志，M3 后半接入真实 SMTP）。"""
+    import time
+    import urllib.request
+
+    from apps.frp.models import NotifyChannel, NotifyLog
+
+    c = NotifyChannel.objects.filter(id=channel_id, del_flag=0).first()
+    if c is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    try:
+        cfg = json.loads(c.config) if c.config else {}
+    except Exception:
+        cfg = {}
+    start = time.monotonic()
+    ok_flag, err = True, ""
+    if c.type == "webhook" and cfg.get("url"):
+        try:
+            req = urllib.request.Request(cfg["url"], data=json.dumps(
+                {"text": "[FrpManager] 测试消息：通知渠道已打通"}).encode(),
+                headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=8)
+        except Exception as exc:
+            ok_flag, err = False, str(exc)[:200]
+    else:
+        err = "未配置发送目标" if not cfg else ""
+    cost = int((time.monotonic() - start) * 1000)
+    c.last_status = "ok" if ok_flag else "failed"
+    c.last_error = err
+    c.last_sent_at = timezone.now()
+    c.save(update_fields=["last_status", "last_error", "last_sent_at", "update_time"])
+    NotifyLog.objects.create(channel=c, status="ok" if ok_flag else "failed", error=err[:255], cost_ms=cost)
+    return ok({"ok": ok_flag, "error": err, "costMs": cost})
+
+
+# ---------- 指标 / 可用率 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def monitor_series(request):
+    """采样序列：?target_type=tunnel&target_id=1&metric=tunnel_up&hours=24"""
+    from apps.frp.models import MetricSample
+
+    tt = request.GET.get("target_type", "tunnel")
+    tid = request.GET.get("target_id", "")
+    metric = request.GET.get("metric", "tunnel_up")
+    hours = min(int(request.GET.get("hours", 24) or 24), 48)
+    since = timezone.now() - timezone.timedelta(hours=hours)
+    qs = MetricSample.objects.filter(target_type=tt, metric=metric, sampled_at__gte=since).order_by("sampled_at")
+    if tid:
+        qs = qs.filter(target_id=str(tid))
+    return ok({"points": [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in qs[:500]]})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:monitor:view")])
+def monitor_availability(request):
+    from apps.frp.services.metrics import availability_by_tunnel
+
+    return ok(availability_by_tunnel(days=1))
