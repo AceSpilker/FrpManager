@@ -1,0 +1,216 @@
+<template>
+  <div v-if="d">
+    <div class="pg-head">
+      <div class="back-link" @click="$router.push('/instances')"><Icon name="arrow-left" />返回列表</div>
+      <div class="page-head">
+        <div>
+          <div style="min-width: 0">
+            <h1 class="page-title">{{ d.name }}
+              <span class="pill" :class="'pill-' + statePill[d.state]"><span class="dot" />{{ stateText[d.state] ?? d.state }}</span>
+              <span class="pill" :class="'pill-' + loginPill[d.loginState]"><span class="dot" />{{ loginText[d.loginState] ?? d.loginState }}</span>
+            </h1>
+            <p class="page-desc">{{ d.configName }}（v{{ d.configVersion }}） · {{ d.runMode === 'enhanced' ? '增强模式' : '原生模式' }}</p>
+          </div>
+        </div>
+        <div class="page-actions">
+          <button v-if="!d.enabled" class="btn btn-primary" @click="lifecycle('start')"><Icon name="play" />启动</button>
+          <button v-else class="btn" @click="lifecycle('stop')"><Icon name="pause" />停止</button>
+          <button v-if="d.runMode === 'enhanced'" class="btn" @click="reload"><Icon name="refresh" />热重载</button>
+        </div>
+      </div>
+    </div>
+    <div class="strip">
+      <div><Icon name="radio" />节点 <b>{{ d.nodeName ?? '—' }}</b></div>
+      <div><Icon name="package" />frpc <b>{{ d.binaryVersion ?? '未指定' }}</b></div>
+      <div><Icon name="cpu" />PID <b>{{ d.pid ?? '—' }}</b></div>
+      <div><Icon name="clock" />启动于 <b>{{ d.startedAt ?? '—' }}</b></div>
+      <div><Icon name="rotate-cw" />重启 <b>{{ d.restartCount }}</b> 次</div>
+      <div><Icon name="plug" />管理 API <b>{{ d.adminPort ?? '—' }}</b></div>
+    </div>
+
+    <div class="pg-body lay-1">
+      <div class="notice" :class="d.lastErrorCode && d.state === 'ERROR' ? 'danger' : 'info'" v-if="d.lastErrorMsg">
+        <Icon name="alert-circle" />
+        <div><b>{{ d.lastErrorCode || '提示' }}</b><div>{{ d.lastErrorMsg }}</div></div>
+      </div>
+
+      <div class="tabs">
+        <div v-for="t in tabs" :key="t.key" class="tab" :class="{ active: tab === t.key }" @click="switchTab(t.key)">
+          {{ t.label }}<span v-if="t.count" class="cnt">{{ t.count }}</span>
+        </div>
+      </div>
+      <div class="card"><div class="card-body" style="overflow: auto">
+        <!-- 概览 -->
+        <div v-if="tab === 'ov'">
+          <table class="tbl">
+            <thead><tr><th>隧道</th><th>类型</th><th>本地地址</th><th>公网地址</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr v-for="t in st?.tunnels ?? []" :key="t.id">
+                <td><b class="mono">{{ t.name }}</b><div class="sub muted mono">{{ t.fullName }}</div></td>
+                <td><span class="tag tag-mono">{{ t.type.toUpperCase() }}</span></td>
+                <td class="mono">{{ t.local }}</td>
+                <td class="mono">{{ t.remote || '—' }}</td>
+                <td><span class="pill" :class="'pill-' + tunPill[t.status]"><span class="dot" />{{ tunText[t.status] ?? t.status }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <h4 style="margin: 16px 0 8px">最近事件</h4>
+          <div class="tl">
+            <div v-for="(e, i) in events.slice(0, 6)" :key="i" class="tl-item" :class="e.level === 'error' ? 'fail' : e.level === 'warn' ? 'warn' : 'info'">
+              <div class="tl-time">{{ e.time }}</div>
+              <div class="tl-body"><div class="tl-title">{{ e.msg }}</div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 日志 -->
+        <div v-else-if="tab === 'logs'">
+          <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 8px">
+            <span class="cbx" :class="{ on: tail }" @click="tail = !tail"><Icon name="check" /></span>
+            <span class="muted" style="font-size: 12.5px">实时尾随（每 3 秒刷新尾部 200 行）</span>
+            <span class="muted" style="margin-left: auto; font-size: 12px">{{ logLines.length }} 行</span>
+          </div>
+          <pre class="codebox-body has-head" style="border-radius: 10px; max-height: 58vh">{{ logLines.join('\n') || '（暂无日志——实例运行后 frpc 输出会出现在这里）' }}</pre>
+        </div>
+
+        <!-- 配置 -->
+        <div v-else-if="tab === 'cfg'">
+          <div class="grid g-2">
+            <div>
+              <h4 style="margin: 0 0 8px">原始文件（已打码）</h4>
+              <pre class="codebox-body" style="border-radius: 10px; max-height: 52vh">{{ raw }}</pre>
+            </div>
+            <div>
+              <h4 style="margin: 0 0 8px">派生配置</h4>
+              <pre class="codebox-body" style="border-radius: 10px; max-height: 52vh">{{ derText }}</pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- 事件 -->
+        <table class="tbl" v-else>
+          <thead><tr><th>时间</th><th>级别</th><th>类型</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr v-for="(e, i) in events" :key="i">
+              <td class="mono muted">{{ e.time }}</td>
+              <td><span class="pill" :class="e.level === 'error' ? 'pill-red' : e.level === 'warn' ? 'pill-amber' : 'pill-blue'"><span class="dot" />{{ e.level.toUpperCase() }}</span></td>
+              <td><span class="tag tag-mono">{{ e.kind }}</span></td>
+              <td>{{ e.msg }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div></div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+
+import Icon from '@/components/Icon.vue'
+import { derivedText, instanceDetailApi, instanceEvents, instanceLogs, instanceStatus, rawText, startInstance, stopInstance } from '@/api/frp'
+import { BizFail } from '@/utils/request'
+import { notify } from '@/utils/toast'
+
+const route = useRoute()
+const id = route.params.id as string
+const d = ref<Record<string, any> | null>(null)
+const st = ref<Record<string, any> | null>(null)
+const events = ref<{ time: string; level: string; kind: string; msg: string }[]>([])
+const logLines = ref<string[]>([])
+const raw = ref('')
+const derText = ref('(无派生配置)')
+const tab = ref('ov')
+const tail = ref(true)
+let pollTimer: number | undefined
+
+const tabs = computed(() => [
+  { key: 'ov', label: '概览', count: 0 },
+  { key: 'logs', label: '日志', count: logLines.value.length || 0 },
+  { key: 'cfg', label: '配置', count: 0 },
+  { key: 'ev', label: '事件', count: events.value.length },
+])
+const stateText: Record<string, string> = {
+  RUNNING: '运行中', STARTING: '启动中', RECONNECTING: '重连中', STOPPED: '已停止',
+  BACKOFF: '等待重启', CRASHED: '异常退出', ERROR: '启动失败', STOPPING: '停止中', UNKNOWN: '未知',
+}
+const statePill: Record<string, string> = {
+  RUNNING: 'green', STARTING: 'blue', RECONNECTING: 'amber', BACKOFF: 'amber',
+  CRASHED: 'red', ERROR: 'red', STOPPED: 'gray', STOPPING: 'blue', UNKNOWN: 'gray',
+}
+const loginText: Record<string, string> = { LOGGED_IN: '已登录', NOT_LOGGED_IN: '未登录', LOGIN_FAILED: '登录失败' }
+const loginPill: Record<string, string> = { LOGGED_IN: 'green', NOT_LOGGED_IN: 'gray', LOGIN_FAILED: 'red' }
+const tunText: Record<string, string> = { ONLINE: '在线', OFFLINE: '离线', START_ERROR: '启动被拒', CHECK_FAILED: '健康检查失败', DISABLED: '已停用', UNKNOWN: '未知' }
+const tunPill: Record<string, string> = { ONLINE: 'green', OFFLINE: 'gray', START_ERROR: 'red', CHECK_FAILED: 'amber', DISABLED: 'gray', UNKNOWN: 'gray' }
+
+async function loadAll() {
+  d.value = await instanceDetailApi(id)
+  st.value = await instanceStatus(id)
+  events.value = await instanceEvents(id)
+  if (d.value.configVersion) {
+    raw.value = (await rawText(id, d.value.configVersion)).text
+    const der = await derivedText(id, d.value.configVersion).catch(() => null)
+    derText.value = der?.text ?? '（原生模式或未关联实例）'
+  }
+}
+
+async function loadLogs() {
+  if (tab.value !== 'logs') return
+  const r = await instanceLogs(id)
+  logLines.value = r.lines
+}
+
+function switchTab(key: string) {
+  tab.value = key
+  if (key === 'logs') loadLogs()
+}
+
+async function lifecycle(action: 'start' | 'stop') {
+  try {
+    if (action === 'start') await startInstance(Number(id))
+    else await stopInstance(Number(id))
+    notify('info', '指令已下发', 'engine 对齐循环将按期望状态执行')
+  } catch (err) {
+    const bf = err as BizFail
+    const detail = (bf.data as { detail?: string } | undefined)?.detail
+    notify('warn', `期望状态已保存（${bf.msgCode}）`, detail ?? '')
+  }
+  await loadAll()
+}
+
+async function reload() {
+  const r = await reloadInstance(id).catch((e: BizFail) => {
+    notify('warn', `热重载未执行（${e.msgCode}）`, String((e.data as { detail?: string })?.detail ?? ''))
+    return null
+  })
+  if (r) { notify('success', '热重载完成', `${r.tunnels} 条隧道已重载，登录未中断`); await loadAll() }
+}
+
+onMounted(async () => {
+  await loadAll()
+  await loadLogs()
+  pollTimer = window.setInterval(async () => {
+    if (tab.value === 'logs' && tail.value) await loadLogs()
+  }, 3000)
+})
+onUnmounted(() => window.clearInterval(pollTimer))
+</script>
+
+<style scoped>
+.codebox-body {
+  background: #0d1522;
+  color: #cdd8ea;
+  padding: 12px 14px;
+  font-family: ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  margin: 0;
+}
+.tl-item { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.tl-time { font-family: monospace; font-size: 12px; color: var(--t3); }
+.tl-title { font-size: 12.5px; }
+.link { color: var(--p-strong); }
+.mono { font-family: ui-monospace, monospace; font-size: 12.5px; }
+</style>

@@ -64,7 +64,8 @@ const instTotal = ref(0)
 const enabledTotal = ref(0)
 
 const groupLabel = computed(() => {
-  for (const g of store.menus) if (g.items.some(i => i.path === route.path)) return g.label
+  const seg = '/' + (route.path.split('/')[1] || '')
+  for (const g of store.menus) if (g.items.some(i => i.path === seg || i.path === route.path)) return g.label
   return 'FrpManager'
 })
 const pageTitle = computed(() => (route.meta.title as string) || 'FrpManager')

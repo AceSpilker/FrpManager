@@ -135,7 +135,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 
 import Icon from '@/components/Icon.vue'
 import { binaryDelete, binaryTask, binaryVerify, checkUpdate, downloadBinary, listBinaries, setDefaultBinary, uploadBinary, type BinaryRow, type DownloadTask } from '@/api/frp'
@@ -213,7 +212,7 @@ async function doUpload() {
 
 async function setDefault(b: BinaryRow) {
   await setDefaultBinary(b.id)
-  ElMessage.success(`已设为默认程序：v${b.version}`)
+  notify('success', `已设为默认程序：v${b.version}`)
   await load()
 }
 

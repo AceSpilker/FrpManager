@@ -63,6 +63,18 @@ export interface InstanceRow {
   tunnelsTotal: number; tunnelsOnline: number; binaryVersion: string | null
 }
 export const listInstances = () => request<InstanceRow[]>({ url: 'instances/', method: 'GET' })
+export const instanceStatus = (id: number | string) =>
+  request<{ id: number; state: string; loginState: string; enabled: boolean; pid: number | null
+            runMode: string; restartCount: number; tunnels: { id: number; name: string; fullName: string
+            type: string; status: string; local: string; remote: string }[] }>({
+    url: `instances/${id}/status/`, method: 'GET',
+  })
+export const instanceEvents = (id: number | string) =>
+  request<{ time: string; level: string; kind: string; code: string; msg: string }[]>({
+    url: `instances/${id}/events/`, method: 'GET',
+  })
+export const reloadInstance = (id: number | string) =>
+  request<{ reloaded: boolean; tunnels: number }>({ url: `instances/${id}/reload/`, method: 'POST' })
 export const startInstance = (id: number) => request<unknown>({ url: `instances/${id}/start/`, method: 'POST', silent: true })
 export const stopInstance = (id: number) => request<unknown>({ url: `instances/${id}/stop/`, method: 'POST', silent: true })
 
@@ -93,3 +105,18 @@ export const verifyConfig = (configId: number | string, vid: number, binaryId?: 
   })
 
 export type { Envelope }
+
+export interface TunnelRow {
+  id: number; name: string; fullName: string; kind: string; type: string
+  status: string; statusErr: string; local: string; remote: string; subdomain: string
+  domains: string[]; instanceId: number | null; instanceName: string; instanceState: string | null
+  nodeName: string; enabled: boolean
+}
+export const listTunnels = () => request<TunnelRow[]>({ url: 'tunnels/', method: 'GET' })
+export const probeTunnel = (id: number) =>
+  request<{ localPortOpen: boolean | null; nodeUp: boolean | null; checkedAt: string }>({
+    url: `tunnels/${id}/probe/`, method: 'POST',
+  })
+export const instanceLogs = (id: number, lines = 200) =>
+  request<{ lines: string[]; exists: boolean }>({ url: `instances/${id}/logs/`, method: 'GET', params: { lines } })
+export const instanceDetailApi = (id: number) => request<Record<string, unknown>>({ url: `instances/${id}/detail/`, method: 'GET' })

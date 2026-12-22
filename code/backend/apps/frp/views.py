@@ -366,6 +366,111 @@ def config_apply(request, config_id):
     return ok({"instanceId": inst.id, "versionNo": v.version_no, "tunnels": Tunnel.objects.filter(instance=inst, del_flag=0).count()})
 
 
+# ---------- 隧道（跨实例） ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:tunnel:list")])
+def tunnel_list(request):
+    q = Tunnel.objects.filter(del_flag=0).select_related("instance", "instance__node", "instance__config")
+    kw = request.GET.get("keyword", "").strip().lower()
+    typ = request.GET.get("type", "")
+    status_f = request.GET.get("status", "")
+    iid = request.GET.get("instance_id", "")
+    rows = []
+    for t in q.order_by("id"):
+        if typ and t.type != typ:
+            continue
+        if status_f and t.status != status_f:
+            continue
+        if iid and str(t.instance_id) != iid:
+            continue
+        i = t.instance
+        hay = (t.name + " " + t.full_name + " " + (t.remote_addr or "")).lower()
+        if kw and kw not in hay:
+            continue
+        node = i.node if i else None
+        rows.append({
+            "id": t.id, "name": t.name, "fullName": t.full_name, "kind": t.kind, "type": t.type,
+            "status": t.status, "statusErr": t.status_err[:160],
+            "local": f"{t.local_ip or '127.0.0.1'}:{t.local_port or ''}",
+            "remote": t.remote_addr, "subdomain": t.subdomain, "domains": t.domains_list,
+            "instanceId": i.id if i else None, "instanceName": i.name if i else "—",
+            "instanceState": i.state if i else None,
+            "nodeName": node.name if node else "—", "enabled": t.enabled_in_config,
+        })
+    return ok(rows)
+
+
+def _tunnel_or_404(tunnel_id) -> Tunnel:
+    t = Tunnel.objects.filter(id=tunnel_id, del_flag=0).select_related("instance", "instance__node").first()
+    if t is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    return t
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:tunnel:view")])
+def tunnel_detail(request, tunnel_id):
+    t = _tunnel_or_404(tunnel_id)
+    i = t.instance
+    node = i.node if i else None
+    checks = json.loads(t.health) if t.health else {}
+    return ok({
+        "id": t.id, "name": t.name, "fullName": t.full_name, "kind": t.kind, "type": t.type,
+        "status": t.status, "statusErr": t.status_err[:300],
+        "localIP": t.local_ip, "localPort": t.local_port, "remotePort": t.remote_port,
+        "domains": t.domains_list, "subdomain": t.subdomain, "plugin": t.plugin_type,
+        "enabled": t.enabled_in_config, "remoteAddr": t.remote_addr, "health": checks,
+        "instance": {"id": i.id, "name": i.name, "state": i.state, "runMode": i.run_mode} if i else None,
+        "node": {"id": node.id, "name": node.name, "host": node.host, "port": node.port,
+                 "status": node.status, "providerType": node.provider_type} if node else None,
+    })
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:node:probe")])
+def tunnel_probe(request, tunnel_id):
+    """立即探测：本地服务端口 + frps 节点（结果写 fm_tunnel.health 并返回）。"""
+    from datetime import datetime as _dt
+
+    from apps.frp.services.checks import tcp_open
+
+    t = _tunnel_or_404(tunnel_id)
+    i = t.instance
+    local_ok = tcp_open(t.local_ip or "127.0.0.1", t.local_port, timeout=1.5) if (t.local_ip and t.local_port) else None
+    node_ok = None
+    node = i.node if i else None
+    if node:
+        node_ok = tcp_open(node.host, node.port, timeout=2)
+    checked = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+    t.health = json.dumps({"localPortOpen": local_ok, "nodeUp": node_ok, "checkedAt": checked})
+    t.save(update_fields=["health", "update_time"])
+    if local_ok is False:
+        InstanceEvent.log(i, level="warn", kind="proxy", code="LOCAL_DOWN",
+                          message=f"[{t.name}] 本地服务未监听（{t.local_ip}:{t.local_port}）")
+    return ok({"localPortOpen": local_ok, "nodeUp": node_ok, "checkedAt": checked})
+
+
+# ---------- 实例详情 ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:instance:view")])
+def instance_detail(request, instance_id):
+    i = _instance_or_404(instance_id)
+    node = i.node
+    binary = i.binary
+    return ok({
+        "id": i.id, "name": i.name, "state": i.state, "loginState": i.login_state,
+        "enabled": i.enabled, "runMode": i.run_mode, "pid": i.pid,
+        "startedAt": i.started_at.strftime("%m-%d %H:%M") if i.started_at else None,
+        "restartCount": i.restart_count, "exitCode": i.exit_code,
+        "lastErrorCode": i.last_error_code, "lastErrorMsg": i.last_error_msg[:200],
+        "adminPort": i.admin_port, "tags": i.tags_list, "note": i.note, "rev": i.rev,
+        "configId": i.config_id, "configName": i.config.name if i.config else None,
+        "configVersion": i.config_version.version_no if i.config_version else None,
+        "nodeName": node.name if node else None,
+        "binaryVersion": f"v{binary.version}" if binary else None, "runner": i.runner,
+    })
+
+
 # ---------- 实例 ----------
 @api_view(["GET"])
 @permission_classes([HasPerm("frp:instance:list")])
@@ -481,6 +586,7 @@ def _lifecycle(request, instance_id, action: str):
         i.next_retry_at = None
         i.consec_fails = 0
         i.last_error_code = ""
+        i.last_error_msg = ""
     elif action == "stop":
         i.enabled = False
         i.state = "STOPPED" if hb else i.state
@@ -490,7 +596,8 @@ def _lifecycle(request, instance_id, action: str):
         i.enabled = True
         if hb:
             i.state = "STARTING"
-    fields = ["enabled", "state", "rev", "update_time", "next_retry_at", "consec_fails", "last_error_code"]
+    fields = ["enabled", "state", "rev", "update_time", "next_retry_at", "consec_fails",
+              "last_error_code", "last_error_msg"]
     if action == "restart":
         fields.append("restart_seq")
     i.rev += 1
