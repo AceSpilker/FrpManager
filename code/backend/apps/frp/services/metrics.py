@@ -6,10 +6,12 @@ from django.utils import timezone
 from apps.frp.models import Instance, MetricHourly, MetricSample, Tunnel
 
 _hourly_done: dict[str, bool] = {}
+# psutil.Process 按 (instance_id, pid) 缓存：cpu_percent(interval=None) 需要跨采样点的基线
+_proc_cache: dict[tuple[int, int], object] = {}
 
 
 def sample() -> int:
-    """30 秒采样：tunnel_up / inst_up → fm_metric_sample。"""
+    """30 秒采样：tunnel_up / inst_up / proc_cpu / proc_mem → fm_metric_sample。"""
     n = 0
     now = timezone.now()
     for t in Tunnel.objects.filter(del_flag=0, enabled_in_config=True):
@@ -20,6 +22,25 @@ def sample() -> int:
         MetricSample.objects.create(target_type="instance", target_id=str(i.id), metric="inst_up",
                                     val=1.0 if i.state in ("RUNNING", "RECONNECTING") else 0.0, sampled_at=now)
         n += 1
+        if i.pid and i.state in ("RUNNING", "RECONNECTING"):
+            try:
+                import psutil
+
+                key = (i.id, i.pid)
+                p = _proc_cache.get(key)
+                if p is None:
+                    p = psutil.Process(i.pid)
+                    p.cpu_percent(interval=None)   # 首次调用置基线，本轮 cpu 记 0
+                    _proc_cache[key] = p
+                cpu = p.cpu_percent(interval=None)
+                mem = p.memory_info().rss / 1048576.0
+                MetricSample.objects.create(target_type="instance", target_id=str(i.id), metric="proc_cpu",
+                                            val=round(cpu, 1), sampled_at=now)
+                MetricSample.objects.create(target_type="instance", target_id=str(i.id), metric="proc_mem",
+                                            val=round(mem, 1), sampled_at=now)
+                n += 2
+            except Exception:
+                _proc_cache.pop((i.id, i.pid), None)   # 进程已退出或不可见：下轮重建
     # 保留 48 小时内的采样，之外删除
     cutoff = now - timezone.timedelta(hours=48)
     MetricSample.objects.filter(sampled_at__lt=cutoff).delete()

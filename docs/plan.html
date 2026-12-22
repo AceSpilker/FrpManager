@@ -86,7 +86,7 @@
       <tr><td>崩溃退避</td><td>指数退避（5s·2ⁿ，上限 30 分钟）、稳定 120s 归零、连续 5 次同点失败 → ERROR 不重试</td><td>状态机</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>管理 API 轮询</td><td>frpc /api/status（分组响应摊平）→ 隧道状态映射；热重载 reload 端点已实现</td><td>检查链</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>engine 重启对齐</td><td>PID 文件 + 探活收养存活 frpc，按期望状态对齐</td><td>状态机</td><td><span class="st st-done">已完成</span></td></tr>
-      <tr><td>WS 状态推送</td><td>ticket 鉴权端点已备；前端暂用 5s 轮询（实例页），WS 推送随后接入</td><td>骨架</td><td><span class="st st-doing">进行中</span></td></tr>
+      <tr><td>状态推送</td><td><b>SSE</b> <code>/stream/status/</code>（5s 一帧：engine 心跳 + 告警数 + 事件流）已上线，布局侧栏与仪表盘改为推送消费（fetch 流式读取兼容 JWT 头，断线 5s 重连）；WS（channels）留待生产部署按需升级</td><td>骨架</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>M2 验收</td><td>可靠性演练：<code>kill -9</code> frpc、重启 engine、日志实时</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>
   </table>
@@ -95,12 +95,12 @@
   <table>
     <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
     <tbody>
-      <tr><td>三类探测</td><td>本地服务 / 节点探测在 engine 30s 循环内实现（公网入口探测待接）；节点延迟采样入 fm_node_probe</td><td>M0</td><td><span class="st st-done">已完成</span></td></tr>
-      <tr><td>指标存储聚合</td><td>Redis 环形缓冲（48h）+ 小时 / 日聚合落 MySQL</td><td>探测</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>三类探测</td><td>本地服务 / 节点 / 公网入口探测均在 engine 循环内实现（公网 60s：http(s) GET 域名 / tcp 测 remote_port，结果合并写 <code>fm_tunnel.health.publicOk</code>，隧道页展示可达性）；节点延迟采样入 fm_node_probe</td><td>M0</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>指标存储聚合</td><td>fm_metric_sample（48h 清理）+ fm_metric_hourly 小时聚合；<b>psutil 进程采样已接入</b>（proc_cpu % / proc_mem MB，实例详情监控页签四条曲线实测渲染）</td><td>探测</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>可用性</td><td>采样（30s tunnel_up）+ 可用率计算 + 监控中心数据接口已实现；小时聚合任务在 engine 内调度</td><td>聚合</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>内置告警规则</td><td>6 条内置规则已实现并种子（实例未运行 / 登录失败 / 隧道离线 / 节点不可达 / 配置漂移 / 引擎相关），可停用可改级别</td><td>聚合</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>告警事件</td><td>触发 / 恢复 / 确认 / 静默模型与 API 已实现（fingerprint + 状态流转 + 静默匹配）</td><td>规则</td><td><span class="st st-done">已完成</span></td></tr>
-      <tr><td>通知渠道</td><td>渠道 CRUD（fm_notify_channel）+ 测试发送（webhook 真发）；邮件 SMTP 接入待做</td><td>告警事件</td><td><span class="st st-doing">进行中</span></td></tr>
+      <tr><td>通知渠道</td><td>渠道 CRUD + 测试发送 + 告警投递统一走 <code>services/notify.send_text</code>（webhook / <b>邮件 SMTP</b> / 企业微信 / 钉钉机器人）；密码出参打码；测试发送与投递失败均记 fm_notify_log</td><td>告警事件</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>M3 验收</td><td>三类故障注入分别触发对应规则，恢复自动关闭</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>
   </table>
@@ -110,11 +110,11 @@
     <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
     <tbody>
       <tr><td>全局组件</td><td>布局框架、菜单路由、状态胶囊、拓扑图、日志查看器、导入向导骨架</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>登录与总览</td><td>登录页、回调页、仪表盘</td><td>全局组件</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>穿透管理页</td><td>实例列表 / 详情（概览 / 日志尾随 / 配置 / 事件四页签）、隧道列表与详情抽屉（探测）已接真实 API；节点详情随后</td><td>全局组件、M2</td><td><span class="st st-doing">进行中</span></td></tr>
-      <tr><td>配置页</td><td>导入向导四步、配置文件库、配置详情（版本 / 差异 / 回滚）</td><td>全局组件、M1</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>监控告警页</td><td>监控中心 / 告警（事件 / 规则）/ 日志中心 / 节点页已接真实 API（原型结构）；指标图表与通知渠道配置随后</td><td>全局组件、M3</td><td><span class="st st-doing">进行中</span></td></tr>
-      <tr><td>系统页</td><td>frpc 程序 / 审计日志 / 成员与角色已接真实 API；日志中心与系统设置随后</td><td>全局组件、M0</td><td><span class="st st-doing">进行中</span></td></tr>
+      <tr><td>登录与总览</td><td>登录页、回调页、仪表盘已接真实 API 并贴原型（Hero / 指标卡 / 可用性曲线 / 链路拓扑 / 待处理告警 / 事件流 / 运行环境）</td><td>全局组件</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>穿透管理页</td><td>实例列表 / 详情（概览 / 日志尾随 / 配置 / <b>监控曲线</b> / 事件五页签）、隧道列表与详情抽屉（探测 + 公网入口可达性）、节点详情已接真实 API</td><td>全局组件、M2</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>配置页</td><td>导入向导四步、配置文件库、配置详情（版本 / 差异 / 回滚）已实现</td><td>全局组件、M1</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>监控告警页</td><td>监控中心 / 告警（事件 / 规则 / <b>通知渠道</b> / 静默四页签）/ 日志中心 / 节点页已接真实 API（原型结构）</td><td>全局组件、M3</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>系统页</td><td>frpc 程序 / 审计日志 / 成员与角色 / <b>系统设置（六分组 + 基座接入只读组）</b>已接真实 API</td><td>全局组件、M0</td><td><span class="st st-done">已完成</span></td></tr>
       <tr><td>M4 验收</td><td>与原型逐页对照、三档宽度回归</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>
   </table>

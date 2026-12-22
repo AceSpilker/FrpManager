@@ -161,7 +161,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import Icon from '@/components/Icon.vue'
-import { ackAlert, alertEvents, engineStatus, listNodes, listTunnels, monitorEvents, monitorOverview, monitorSeries, type Overview, type TunnelRow, type EngineStatus, type EventRow, type AlertEventRow, type NodeRow } from '@/api/frp'
+import { ackAlert, alertEvents, listNodes, listTunnels, monitorOverview, monitorSeries, type Overview, type TunnelRow, type EngineStatus, type EventRow, type AlertEventRow, type NodeRow } from '@/api/frp'
+import { openStream } from '@/utils/stream'
 import { notify } from '@/utils/toast'
 import { useUserStore } from '@/stores/user'
 
@@ -241,10 +242,11 @@ async function ack(a: AlertEventRow) {
 }
 
 async function load() {
-  const [o, e, ev, al, tn, nd] = await Promise.all([
-    monitorOverview(), engineStatus(), monitorEvents(), alertEvents(), listTunnels(), listNodes(),
+  // 引擎状态 / 事件流 / 告警数走 SSE 推送（onStream）；这里只拉统计与拓扑（30s 轮询已足够）
+  const [o, al, tn, nd] = await Promise.all([
+    monitorOverview(), alertEvents(), listTunnels(), listNodes(),
   ])
-  ov.value = o; eng.value = e; evs.value = ev; alerts.value = al; tunnels.value = tn; nodes.value = nd
+  ov.value = o; alerts.value = al; tunnels.value = tn; nodes.value = nd
   const [i24, t24] = await Promise.all([
     monitorSeries({ target_type: 'instance', metric: 'inst_up', hours: 24 }),
     monitorSeries({ target_type: 'tunnel', metric: 'tunnel_up', hours: 24 }),
@@ -253,9 +255,15 @@ async function load() {
   tun24.value = t24.points
 }
 
+function onStream(d: { engine: EngineStatus; alertsFiring: number; events: EventRow[] }) {
+  eng.value = { ...d.engine, alertsFiring: d.alertsFiring }
+  evs.value = d.events
+}
+
 onMounted(() => {
   load()
-  timer = window.setInterval(load, 10000)
+  openStream('/api/v1/stream/status/', onStream)
+  timer = window.setInterval(load, 30000)
 })
 onUnmounted(() => window.clearInterval(timer))
 </script>

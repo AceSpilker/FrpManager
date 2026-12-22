@@ -51,11 +51,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import Icon from '@/components/Icon.vue'
-import { engineStatus, listInstances } from '@/api/frp'
+import { listInstances } from '@/api/frp'
+import { openStream } from '@/utils/stream'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
@@ -65,7 +66,6 @@ const mini = ref(false)
 const instTotal = ref(0)
 const enabledTotal = ref(0)
 const eng = reactive({ alive: false, hbAt: null as string | null, pid: null as number | null, alertsFiring: 0 })
-let hbTimer: number | undefined
 
 const groupLabel = computed(() => {
   const seg = '/' + (route.path.split('/')[1] || '')
@@ -81,14 +81,12 @@ onMounted(async () => {
     instTotal.value = rows.length
     enabledTotal.value = rows.filter(r => r.enabled).length
   } catch { /* viewer 无权限时静默 */ }
-  const hb = await engineStatus().catch(() => null)
-  if (hb) Object.assign(eng, hb)
-  hbTimer = window.setInterval(async () => {
-    const s = await engineStatus().catch(() => null)
-    if (s) Object.assign(eng, s)
-  }, 15000)
+  // SSE 状态流替代轮询：engine 心跳 + 告警角标（断线自动重连）
+  openStream<{ engine: { alive: boolean; hbAt: string | null; pid: number | null }; alertsFiring: number }>(
+    '/api/v1/stream/status/',
+    d => { eng.alive = d.engine.alive; eng.hbAt = d.engine.hbAt; eng.pid = d.engine.pid; eng.alertsFiring = d.alertsFiring },
+  )
 })
-onUnmounted(() => window.clearInterval(hbTimer))
 
 async function doLogout() {
   await store.logout()

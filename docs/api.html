@@ -128,12 +128,15 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/monitor/series/</code></td><td>monitor:view</td><td><code>?target_type=&amp;target_id=&amp;metric=&amp;range=1h|6h|24h|7d|30d</code>；短范围读 Redis 原始值，长范围读聚合表，自动降采样</td></tr>
       <tr><td>GET</td><td><code>/monitor/availability/</code></td><td>monitor:view</td><td>热力图数据：每条隧道 × 时间桶的可用率</td></tr>
       <tr><td>GET</td><td><code>/monitor/topology/</code></td><td>monitor:view</td><td>链路拓扑：本地服务、实例、节点、公网入口四列及连接关系</td></tr>
+      <tr><td>GET</td><td><code>/instances/{id}/monitor/</code></td><td>monitor:view</td><td>实例详情监控曲线：<code>series.inst_up / proc_cpu / proc_mem / tunnel:{name}</code>（30s 采样 · 24h）；<code>proc_cpu</code> 单位 %、<code>proc_mem</code> 单位 MB，来自 psutil</td></tr>
+      <tr><td>GET</td><td><code>/engine/status/</code></td><td>登录即可</td><td>轻量状态：engine 心跳（alive / hbAt / pid）+ 未恢复告警数；供布局侧栏与铃铛角标</td></tr>
+      <tr><td>GET</td><td><code>/stream/status/</code></td><td>登录即可</td><td><b>SSE</b>（text/event-stream）：5 秒一帧推送 <code>{engine, alertsFiring, events}</code>；替代布局/仪表盘轮询，前端 fetch 流式读取（兼容 JWT 头）+ 断线 5s 重连</td></tr>
       <tr><td>GET</td><td><code>/alerts/events/</code></td><td>alert:list</td><td>筛选：<code>severity / state / target_type / target_id / since</code></td></tr>
       <tr><td>POST</td><td><code>/alerts/events/{id}/ack/</code></td><td>alert:ack</td><td><code>{note}</code>：未处理 → 已确认</td></tr>
       <tr><td>POST</td><td><code>/alerts/events/{id}/resolve/</code></td><td>alert:ack</td><td>手动标记已恢复</td></tr>
       <tr><td>GET / POST / PATCH / DELETE</td><td><code>/alerts/rules/</code>（<code>/{id}/</code>）</td><td>alert:manage</td><td>规则维护；内置规则不可删除、可停用</td></tr>
-      <tr><td>GET / POST / PATCH / DELETE</td><td><code>/alerts/channels/</code>（<code>/{id}/</code>）</td><td>alert:manage</td><td>通知渠道</td></tr>
-      <tr><td>POST</td><td><code>/alerts/channels/{id}/test/</code></td><td>alert:manage</td><td>发送测试消息</td></tr>
+      <tr><td>GET / POST / PATCH / DELETE</td><td><code>/alerts/channels/</code>（<code>/{id}/</code>）</td><td>alert:manage</td><td>通知渠道；类型 <code>webhook / email(SMTP) / wecom / dingtalk</code>。<code>email</code> config：<code>{host, port(465=SSL), username, password, from?, to}</code>；密码出参打码为 <code>******</code></td></tr>
+      <tr><td>POST</td><td><code>/alerts/channels/{id}/test/</code></td><td>alert:manage</td><td>测试发送：统一走 <code>services/notify.send_text</code> 真发，结果记 <code>fm_notify_log</code> 并回写渠道最近状态</td></tr>
       <tr><td>GET / POST / DELETE</td><td><code>/alerts/silences/</code>（<code>/{id}/</code>）</td><td>alert:ack</td><td>静默规则；DELETE 即提前结束</td></tr>
       <tr><td>GET</td><td><code>/logs/frpc/</code></td><td>log:view</td><td>跨实例查询 frpc 日志；<code>export=1</code> 下载</td></tr>
       <tr><td>GET</td><td><code>/logs/system/</code></td><td>log:view</td><td>FrpManager 自身应用日志（只读 <code>logs/app.log</code>）</td></tr>
@@ -152,7 +155,7 @@ frp:setting:view manage</code></pre>
       <tr><td>GET</td><td><code>/audit/operations/{id}/</code></td><td>audit:list</td><td>单条详情（参数已打码）</td></tr>
       <tr><td>GET</td><td><code>/audit/logins/</code></td><td>audit:list</td><td>登录日志</td></tr>
       <tr><td>GET</td><td><code>/audit/operations/export/</code></td><td>audit:list</td><td>按当前筛选导出 CSV（≤ 5000 行）；导出动作本身写审计</td></tr>
-      <tr><td>GET / PATCH</td><td><code>/settings/</code></td><td>setting:view / manage</td><td>参数按分组返回；PATCH 需带分组</td></tr>
+      <tr><td>GET / PATCH</td><td><code>/settings/</code></td><td>setting:view / manage</td><td>参数按分组返回；PATCH 需带分组。<code>group=prism</code> 为只读（展示 <code>PRISM_OPEN_*</code> 环境变量生效值，Secret 只显示已配置/未配置），PATCH <code>prism.*</code> 返回 403</td></tr>
       <tr><td>GET</td><td><code>/settings/jobs/</code></td><td>setting:view</td><td>周期任务及最近执行</td></tr>
       <tr><td>GET</td><td><code>/prism/status/</code></td><td>setting:view</td><td>基座接入状态：连接、心跳、登录互通、回传策略、回传统计、最近同步</td></tr>
       <tr><td>POST</td><td><code>/prism/check/</code></td><td>setting:manage</td><td>执行 <code>prism_check</code>，返回分步结果</td></tr>

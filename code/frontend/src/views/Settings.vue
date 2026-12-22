@@ -17,17 +17,23 @@
     </div></div>
 
     <div class="card"><div class="card-body" style="max-width:720px">
+      <div class="notice info" v-if="group === 'prism'" style="margin-bottom:12px">
+        <Icon name="info" />
+        <div><b>基座凭据只存在于环境变量</b>
+          <div>在部署环境设置 PRISM_OPEN_BASE_URL / PRISM_OPEN_APP_KEY / PRISM_OPEN_APP_SECRET 后重启生效；本页仅展示当前生效值。应用 Secret 需先在基座（Prism）登记本应用后获得。</div></div>
+      </div>
       <template v-for="row in rows" :key="row.key">
         <div class="field">
           <label>{{ row.name }} <span class="mono muted" style="font-weight:400">{{ row.key }}</span></label>
-          <select v-if="row.kind === 'bool'" class="fselect" :value="String(row.value)" @change="setValue(row, $event)">
+          <div v-if="row.kind === 'readonly'" class="mono" style="font-size:13px;padding:7px 0">{{ row.value }}</div>
+          <select v-else-if="row.kind === 'bool'" class="fselect" :value="String(row.value)" @change="setValue(row, $event)">
             <option value="true">开</option><option value="false">关</option>
           </select>
           <input v-else-if="row.kind === 'int'" class="finput" type="number" :value="row.value" @change="setValue(row, $event)" />
           <input v-else class="finput" :value="row.value" @change="setValue(row, $event)" />
         </div>
       </template>
-      <p class="muted" style="font-size:12.5px">保存后立即生效；涉及间隔的项由 engine 下轮循环读取。</p>
+      <p class="muted" style="font-size:12.5px">{{ group === 'prism' ? '本组为只读展示，修改请调整部署环境变量。' : '保存后立即生效；涉及间隔的项由 engine 下轮循环读取。' }}</p>
     </div></div>
 
     <!-- 通知渠道（通知分组下） -->
@@ -63,8 +69,21 @@
           <div class="form-grid">
             <div class="field"><label>名称 <span class="req">*</span></label><input v-model="nc.name" class="finput" placeholder="如 运维 Webhook" /></div>
             <div class="field"><label>类型</label>
-              <select v-model="nc.type" class="fselect"><option value="webhook">Webhook</option><option value="email">邮件（M3 后半）</option><option value="wecom">企业微信</option><option value="dingtalk">钉钉</option></select></div>
-            <div class="field full"><label>Webhook 地址</label><input v-model="nc.url" class="finput mono" placeholder="https://…" /></div>
+              <select v-model="nc.type" class="fselect">
+                <option value="webhook">Webhook（自定义 JSON POST）</option>
+                <option value="email">邮件（SMTP）</option>
+                <option value="wecom">企业微信机器人</option>
+                <option value="dingtalk">钉钉机器人</option></select></div>
+            <template v-if="nc.type !== 'email'">
+              <div class="field full"><label>Webhook 地址</label><input v-model="nc.url" class="finput mono" placeholder="https://…" /></div>
+            </template>
+            <template v-else>
+              <div class="field"><label>SMTP 服务器</label><input v-model="nc.host" class="finput mono" placeholder="smtp.example.com" /></div>
+              <div class="field"><label>端口（465 = SSL）</label><input v-model.number="nc.port" class="finput" type="number" /></div>
+              <div class="field"><label>账号</label><input v-model="nc.username" class="finput mono" /></div>
+              <div class="field"><label>密码 / 授权码</label><input v-model="nc.password" class="finput" type="password" /></div>
+              <div class="field full"><label>收件人（逗号分隔）</label><input v-model="nc.to" class="finput mono" placeholder="ops@example.com" /></div>
+            </template>
           </div>
         </div>
         <div class="modal-foot">
@@ -87,14 +106,21 @@ const groups = [
   { key: 'common', label: '常规' }, { key: 'engine', label: '引擎' },
   { key: 'monitor', label: '监控' }, { key: 'notify', label: '通知' },
   { key: 'security', label: '安全' }, { key: 'binary', label: '程序库' },
+  { key: 'prism', label: '基座接入' },
 ]
 const group = ref('common')
 const rows = ref<{ key: string; value: any; kind: string; name: string }[]>([])
 const channels = ref<any[]>([])
 const saving = ref(false)
 const creating = ref(false)
-const nc = reactive({ name: '', type: 'webhook', url: '' })
+const nc = reactive({ name: '', type: 'webhook', url: '', host: '', port: 465, username: '', password: '', to: '' })
 const dirty = ref<Record<string, any>>({})
+
+function ncConfig() {
+  return nc.type === 'email'
+    ? { host: nc.host, port: nc.port, username: nc.username, password: nc.password, to: nc.to }
+    : { url: nc.url }
+}
 
 function setValue(row: any, ev: Event) {
   let v: any = (ev.target as HTMLInputElement).value
@@ -122,14 +148,12 @@ async function save() {
 }
 
 async function newChannel() {
-  nc.name = ''
-  nc.type = 'webhook'
-  nc.url = ''
+  Object.assign(nc, { name: '', type: 'webhook', url: '', host: '', port: 465, username: '', password: '', to: '' })
   creating.value = true
 }
 async function saveChannel() {
   if (!nc.name.trim()) { ElMessage.warning('请填写名称'); return }
-  await request({ url: 'notifications/', method: 'POST', data: { name: nc.name, type: nc.type, config: { url: nc.url } } })
+  await request({ url: 'notifications/', method: 'POST', data: { name: nc.name, type: nc.type, config: ncConfig() } })
   creating.value = null
   ElMessage.success('渠道已创建')
   await load()

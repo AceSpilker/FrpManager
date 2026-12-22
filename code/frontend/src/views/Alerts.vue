@@ -43,13 +43,14 @@
       </table>
       <template v-else-if="tab === 'channels'">
         <div style="display:flex;justify-content:flex-end;margin-bottom:10px">
-          <button class="btn btn-xs btn-primary" @click="nc = { name: '', type: 'webhook', url: '' }; showNc = true">新建渠道</button>
+          <button class="btn btn-xs btn-primary" @click="newNc">新建渠道</button>
         </div>
         <table class="tbl" v-if="channels.length">
           <thead><tr><th>名称</th><th>类型</th><th>最近发送</th><th>状态</th><th style="width:180px">操作</th></tr></thead>
           <tbody>
             <tr v-for="c in channels" :key="c.id">
-              <td><b>{{ c.name }}</b><div class="sub muted mono" v-if="c.config && c.config.url">{{ c.config.url }}</div></td>
+              <td><b>{{ c.name }}</b><div class="sub muted mono" v-if="c.type === 'email' && c.config && c.config.host">SMTP {{ c.config.host }} → {{ c.config.to }}</div>
+                <div class="sub muted mono" v-else-if="c.config && c.config.url">{{ c.config.url }}</div></td>
               <td><span class="tag tag-mono">{{ c.type }}</span></td>
               <td class="muted">{{ c.lastSentAt ?? '—' }}</td>
               <td><span class="pill" :class="c.enabled ? 'pill-green' : 'pill-gray'"><span class="dot" />{{ c.enabled ? '启用' : '停用' }}</span></td>
@@ -85,8 +86,21 @@
       <div class="modal w-sm"><div class="modal-head"><div style="flex:1"><div class="modal-title">新建通知渠道</div></div>
         <button class="x-btn" @click="showNc = false"><Icon name="x" /></button></div>
         <div class="modal-body"><div class="field"><label>名称</label><input v-model="nc.name" class="finput" /></div>
-          <div class="field"><label>类型</label><select v-model="nc.type" class="fselect"><option value="webhook">Webhook</option><option value="email">邮件（待接）</option></select></div>
-          <div class="field"><label>URL</label><input v-model="nc.url" class="finput mono" placeholder="https://…" /></div></div>
+          <div class="field"><label>类型</label><select v-model="nc.type" class="fselect">
+            <option value="webhook">Webhook（自定义 JSON POST）</option>
+            <option value="email">邮件（SMTP）</option>
+            <option value="wecom">企业微信机器人</option>
+            <option value="dingtalk">钉钉机器人</option></select></div>
+          <template v-if="nc.type !== 'email'">
+            <div class="field"><label>Webhook 地址</label><input v-model="nc.url" class="finput mono" placeholder="https://…" /></div>
+          </template>
+          <template v-else>
+            <div class="field"><label>SMTP 服务器</label><input v-model="nc.host" class="finput mono" placeholder="smtp.example.com" /></div>
+            <div class="field"><label>端口（465 = SSL）</label><input v-model.number="nc.port" class="finput" type="number" /></div>
+            <div class="field"><label>账号</label><input v-model="nc.username" class="finput mono" placeholder="alert@example.com" /></div>
+            <div class="field"><label>密码 / 授权码</label><input v-model="nc.password" class="finput" type="password" /></div>
+            <div class="field"><label>收件人（逗号分隔）</label><input v-model="nc.to" class="finput mono" placeholder="ops@example.com, dev@example.com" /></div>
+          </template></div>
         <div class="modal-foot"><button class="btn" @click="showNc = false">取消</button>
           <button class="btn btn-primary" @click="saveNc(); showNc = false">创建</button></div></div></div>
 
@@ -120,13 +134,20 @@ const statePill: Record<string, string> = { firing: 'red', acknowledged: 'amber'
 const channels = ref<any[]>([])
 const showNc = ref(false)
 const showNs = ref(false)
-const nc = reactive({ name: '', type: 'webhook', url: '' })
+const nc = reactive({ name: '', type: 'webhook', url: '', host: '', port: 465, username: '', password: '', to: '' })
+const newNc = () => { Object.assign(nc, { name: '', type: 'webhook', url: '', host: '', port: 465, username: '', password: '', to: '' }); showNc.value = true }
+function ncConfig() {
+  return nc.type === 'email'
+    ? { host: nc.host, port: nc.port, username: nc.username, password: nc.password, to: nc.to }
+    : { url: nc.url }
+}
 const ns = reactive({ target: '', hours: 24, note: '' })
 const counts = computed(() => ({ events: events.value.length, rules: rules.value.length, channels: channels.value.length, silences: silences.value.length }))
 
 async function load() {
   if (tab.value === 'events') events.value = await request({ url: 'alerts/events/', method: 'GET' })
   if (tab.value === 'rules') rules.value = await request({ url: 'alerts/rules/', method: 'GET' })
+  if (tab.value === 'channels') channels.value = await request({ url: 'notifications/', method: 'GET' })
   if (tab.value === 'silences') silences.value = await request({ url: 'alerts/silences/', method: 'GET' })
 }
 async function testCh(c: any) {
@@ -145,7 +166,7 @@ async function delSil(sl: any) {
   ElMessage.success('静默已提前结束')
 }
 async function saveNc() {
-  await request({ url: 'notifications/', method: 'POST', data: { name: nc.name, type: nc.type, config: { url: nc.url } } })
+  await request({ url: 'notifications/', method: 'POST', data: { name: nc.name, type: nc.type, config: ncConfig() } })
   ElMessage.success('渠道已创建')
   await load()
 }

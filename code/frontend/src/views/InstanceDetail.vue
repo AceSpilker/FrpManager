@@ -89,15 +89,15 @@
 
         <!-- 监控 -->
         <div v-else-if="tab === 'mon'">
-          <p class="muted" style="font-size:12.5px;margin-top:0">可用性采样（30 秒一次 · 最近 24 小时）——进程 CPU / 内存曲线在 M2 后半接入 psutil。</p>
+          <p class="muted" style="font-size:12.5px;margin-top:0">engine 每 30 秒采样一次（最近 24 小时）。</p>
           <div v-for="(pts, key) in mon.series" :key="key" style="margin-bottom: 14px">
-            <b class="mono" style="font-size: 12.5px">{{ key }}</b>
+            <b class="mono" style="font-size: 12.5px">{{ metricLabel(key) }}</b>
             <svg viewBox="0 0 600 80" style="width:100%;height:80px;background:#f6f9fc;border-radius:8px" preserveAspectRatio="none">
-              <polyline :points="sparkPath(pts)" fill="none" stroke="#0284c7" stroke-width="2" />
+              <polyline :points="sparkPath(pts, key)" fill="none" :stroke="metricColor(key)" stroke-width="2" />
             </svg>
-            <span class="muted" style="font-size:11.5px">平均可用 {{ avgOf(pts) }}</span>
+            <span class="muted" style="font-size:11.5px">当前 {{ fmtVal(lastOf(pts), key) }} · 平均 {{ fmtVal(avgOf(pts), key) }}</span>
           </div>
-          <p v-if="!Object.keys(mon.series || {}).length" class="muted">采样积累中——engine 每小时聚合，24 小时后出曲线。</p>
+          <p v-if="!Object.keys(mon.series || {}).length" class="muted">采样积累中——engine 每 30 秒采样，几分钟后出曲线。</p>
         </div>
         <table class="tbl" v-else>
           <thead><tr><th>时间</th><th>级别</th><th>类型</th><th>说明</th></tr></thead>
@@ -138,13 +138,34 @@ let pollTimer: number | undefined
 
 const mon = ref<{ series: Record<string, { t: string; v: number }[]> }>({ series: {} })
 
-function sparkPath(pts: { t: string; v: number }[]) {
-  if (!pts.length) return ''
-  const w = 600, h = 70
-  return pts.map((p, i) => `${(i / Math.max(1, pts.length - 1)) * w},${h - p.v * h}`).join(' ')
+type Pt = { t: string; v: number }
+const METRIC_META: Record<string, { label: string; unit: string; max: number; color: string }> = {
+  inst_up: { label: '实例进程可用性', unit: '%', max: 1, color: '#0284c7' },
+  proc_cpu: { label: '进程 CPU', unit: '%', max: 100, color: '#8b5cf6' },
+  proc_mem: { label: '进程内存', unit: 'MB', max: 512, color: '#14b8a6' },
 }
-function avgOf(pts: { v: number }[]) {
-  return pts.length ? Math.round((pts.reduce((a, p) => a + p.v, 0) / pts.length) * 100) + '%' : '—'
+const metricLabel = (k: string) => k.startsWith('tunnel:') ? `隧道在线 · ${k.slice(7)}` : (METRIC_META[k]?.label ?? k)
+const metricColor = (k: string) => k.startsWith('tunnel:') ? '#14b8a6' : (METRIC_META[k]?.color ?? '#0284c7')
+
+function scaleMax(key: string, pts: Pt[]) {
+  const base = key.startsWith('tunnel:') ? 1 : (METRIC_META[key]?.max ?? 1)
+  const peak = Math.max(...pts.map(p => p.v), 0)
+  return Math.max(base, peak * 1.15)
+}
+function sparkPath(pts: Pt[], key: string) {
+  if (!pts.length) return ''
+  const w = 600, h = 70, max = scaleMax(key, pts)
+  return pts.map((p, i) => `${((i / Math.max(1, pts.length - 1)) * w).toFixed(1)},${(h - (p.v / max) * h).toFixed(1)}`).join(' ')
+}
+const lastOf = (pts: Pt[]) => (pts.length ? pts[pts.length - 1].v : null)
+function avgOf(pts: Pt[]) {
+  return pts.length ? pts.reduce((a, p) => a + p.v, 0) / pts.length : null
+}
+function fmtVal(v: number | null, key: string) {
+  if (v == null) return '—'
+  const isRatio = key === 'inst_up' || key.startsWith('tunnel:')
+  const shown = isRatio ? Math.round(v * 100) : Math.round(v * 10) / 10
+  return `${shown}${METRIC_META[key]?.unit ?? (isRatio ? '%' : '')}`
 }
 
 const tabs = computed(() => [

@@ -1249,6 +1249,8 @@ def settings_grouped(request):
         if not request.user.has_perm("frp:setting:manage"):
             raise BizError("AUTH.NO_PERMISSION", 403)
         body = _body(request)
+        if any(str(it.get("key", "")).startswith("prism.") for it in (body.get("items") or [])):
+            raise BizError("AUTH.NO_PERMISSION", 403, {"detail": "基座凭据只存在于环境变量（PRISM_OPEN_*），请在部署环境修改"})
         items = body.get("items") or []
         for it in items:
             st = Setting.objects.filter(key=it.get("key")).first()
@@ -1257,6 +1259,15 @@ def settings_grouped(request):
                 st.save(update_fields=["value", "update_time"])
         return ok({"updated": len(items)})
     group = request.GET.get("group", "")
+    # 基座接入：凭据只存在于部署环境变量（PRISM_OPEN_*），只读展示，不入库
+    if group == "prism":
+        return ok([
+            {"key": "prism.baseUrl", "value": dj_settings.PRISM_OPEN_BASE_URL, "kind": "readonly", "name": "基座地址", "group": "prism"},
+            {"key": "prism.appKey", "value": dj_settings.PRISM_OPEN_APP_KEY, "kind": "readonly", "name": "应用 Key", "group": "prism"},
+            {"key": "prism.appSecret", "value": "已配置" if dj_settings.PRISM_OPEN_APP_SECRET else "未配置", "kind": "readonly", "name": "应用 Secret", "group": "prism"},
+            {"key": "prism.ssoEnabled", "value": dj_settings.PRISM_SSO_ENABLED, "kind": "readonly", "name": "SSO 登录互通", "group": "prism"},
+            {"key": "prism.logMode", "value": dj_settings.PRISM_OPEN_LOG_MODE, "kind": "readonly", "name": "日志回传策略", "group": "prism"},
+        ])
     keys = SETTING_GROUPS.get(group, []) if group else [k for ks in SETTING_GROUPS.values() for k in ks]
     rows = []
     for k in keys:
@@ -1268,8 +1279,11 @@ def settings_grouped(request):
 
 # ---------- 通知渠道 ----------
 def _channel_row(c) -> dict:
+    from .services import notify as notify_mod
+
     return {"id": c.id, "name": c.name, "type": c.type, "enabled": c.enabled,
-            "config": json.loads(c.config) if c.config else {}, "lastStatus": c.last_status,
+            "config": notify_mod.mask_config(c.type, json.loads(c.config) if c.config else {}),
+            "lastStatus": c.last_status,
             "lastError": c.last_error[:120], "lastSentAt": c.last_sent_at.strftime("%m-%d %H:%M") if c.last_sent_at else None}
 
 
@@ -1317,31 +1331,20 @@ def channel_detail(request, channel_id):
 @api_view(["POST"])
 @permission_classes([HasPerm("frp:alert:manage")])
 def channel_test(request, channel_id):
-    """测试发送：webhook 真发 POST（其余类型记发送日志，M3 后半接入真实 SMTP）。"""
+    """测试发送：webhook/邮件/机器人真发一条消息，结果记 fm_notify_log。"""
     import time
-    import urllib.request
 
     from apps.frp.models import NotifyChannel, NotifyLog
+    from .services.notify import load_config, send_text
 
     c = NotifyChannel.objects.filter(id=channel_id, del_flag=0).first()
     if c is None:
         raise BizError("COMMON.NOT_FOUND", 404)
-    try:
-        cfg = json.loads(c.config) if c.config else {}
-    except Exception:
-        cfg = {}
     start = time.monotonic()
-    ok_flag, err = True, ""
-    if c.type == "webhook" and cfg.get("url"):
-        try:
-            req = urllib.request.Request(cfg["url"], data=json.dumps(
-                {"text": "[FrpManager] 测试消息：通知渠道已打通"}).encode(),
-                headers={"Content-Type": "application/json"})
-            urllib.request.urlopen(req, timeout=8)
-        except Exception as exc:
-            ok_flag, err = False, str(exc)[:200]
-    else:
-        err = "未配置发送目标" if not cfg else ""
+    ok_flag, err = send_text(c, "测试消息：通知渠道已打通",
+                             f"渠道「{c.name}」（{c.type}）配置有效。收到本条即代表投递链路正常。")
+    if not load_config(c):
+        ok_flag, err = False, "渠道配置为空"
     cost = int((time.monotonic() - start) * 1000)
     c.last_status = "ok" if ok_flag else "failed"
     c.last_error = err
@@ -1386,16 +1389,17 @@ def instance_monitor(request, instance_id):
 
     i = _instance_or_404(instance_id)
     since = timezone.now() - timezone.timedelta(hours=24)
-    series = {"inst_up": []}
-    rows = (MetricSample.objects.filter(target_type="instance", target_id=str(i.id),
-                                        metric="inst_up", sampled_at__gte=since).order_by("sampled_at"))
-    series["inst_up"] = [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in rows]
+    series: dict[str, list] = {}
+    for metric in ("inst_up", "proc_cpu", "proc_mem"):
+        rows = (MetricSample.objects.filter(target_type="instance", target_id=str(i.id),
+                                            metric=metric, sampled_at__gte=since).order_by("sampled_at"))
+        series[metric] = [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in rows]
     for t in Tunnel.objects.filter(instance=i, del_flag=0):
         rows = (MetricSample.objects.filter(target_type="tunnel", target_id=str(t.id),
                                             metric="tunnel_up", sampled_at__gte=since).order_by("sampled_at"))
         series[f"tunnel:{t.name}"] = [{"t": x.sampled_at.strftime("%H:%M"), "v": x.val} for x in rows]
     return ok({"series": series,
-               "note": "采样自 engine 30s 巡检；进程 CPU / 内存曲线需 psutil（M2 后半接入）"})
+               "note": "采样自 engine 30s 巡检：inst_up/可用性(0-1)、proc_cpu/进程CPU%、proc_mem/进程内存MB"})
 
 
 @api_view(["GET"])
@@ -1421,3 +1425,41 @@ def engine_status(request):
                "hbAt": hb.hb_at.strftime("%m-%d %H:%M:%S") if hb else None,
                "pid": hb.pid if hb else None,
                "alertsFiring": firing})
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def stream_status(request):
+    """SSE 状态流：engine 心跳 + 告警数 + 最近事件，5 秒一帧，替代布局/仪表盘轮询。"""
+    import time as _t
+
+    from django.http import StreamingHttpResponse
+
+    def frame() -> str:
+        alive = _engine_alive()
+        hb = EngineHeartbeat.objects.first()
+        evs = (InstanceEvent.objects.select_related("instance").order_by("-occurred_at")[:8])
+        payload = json.dumps({
+            "engine": {"alive": alive,
+                       "hbAt": hb.hb_at.strftime("%m-%d %H:%M:%S") if hb else None,
+                       "pid": hb.pid if hb else None},
+            "alertsFiring": AlertEvent.objects.filter(state__in=("firing", "acknowledged")).count(),
+            "events": [{"id": e.id, "time": e.occurred_at.strftime("%m-%d %H:%M:%S"), "level": e.level,
+                        "kind": e.kind, "code": e.code, "instance": e.instance.name, "msg": e.message}
+                       for e in evs],
+        }, ensure_ascii=False)
+        return f"data: {payload}\n\n"
+
+    def gen():
+        yield "retry: 5000\n\n"
+        while True:
+            try:
+                yield frame()
+            except Exception:
+                yield f'data: {json.dumps({"engine": {"alive": False, "hbAt": None, "pid": None}, "alertsFiring": 0, "events": []}, ensure_ascii=False)}\n\n'
+            _t.sleep(5)
+
+    resp = StreamingHttpResponse(gen(), content_type="text/event-stream")
+    resp["Cache-Control"] = "no-cache"
+    resp["X-Accel-Buffering"] = "no"
+    return resp

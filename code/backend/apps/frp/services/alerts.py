@@ -42,33 +42,20 @@ def _silenced(target: str) -> bool:
 
 
 def _notify_channels(title: str, detail: str, severity: str) -> None:
-    """逐启用渠道真发 webhook（文本 POST）；每渠道最小间隔 5 分钟，结果记 fm_notify_log。"""
+    """逐启用渠道真发（webhook/邮件/机器人统一走 notify.send_text）；每渠道最小间隔 5 分钟，结果记 fm_notify_log。"""
     import time as _time
-    import urllib.request
 
     from apps.frp.models import NotifyChannel, NotifyLog
+    from .notify import send_text
 
     for c in NotifyChannel.objects.filter(enabled=True, del_flag=0):
-        try:
-            cfg = json.loads(c.config) if c.config else {}
-        except Exception:
-            cfg = {}
-        if not cfg.get("url"):
-            continue
         start = _time.monotonic()
-        ok_flag, err = True, ""
-        try:
-            req = urllib.request.Request(cfg["url"], data=json.dumps(
-                {"text": f"[FrpManager][{severity}] {title}\n{detail}"}).encode(),
-                headers={"Content-Type": "application/json"})
-            urllib.request.urlopen(req, timeout=8)
-        except Exception as exc:
-            ok_flag, err = False, str(exc)[:200]
+        ok_flag, err = send_text(c, f"[FrpManager][{severity}] {title}", detail)
         NotifyLog.objects.create(channel=c, status="ok" if ok_flag else "failed", error=err[:255],
                                  cost_ms=int((_time.monotonic() - start) * 1000))
         c.last_status = "ok" if ok_flag else "failed"
         c.last_error = err[:255]
-        c.last_sent_at = now
+        c.last_sent_at = timezone.now()
         c.save(update_fields=["last_status", "last_error", "last_sent_at", "update_time"])
 
 

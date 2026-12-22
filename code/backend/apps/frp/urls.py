@@ -62,4 +62,5 @@ urlpatterns = [
     path("nodes/probe/", views.node_probe_all),
     path("nodes/<int:node_id>/", views.node_detail),
     path("engine/status/", views.engine_status),
+    path("stream/status/", views.stream_status),
 ]
