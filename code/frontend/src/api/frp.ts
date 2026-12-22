@@ -120,3 +120,30 @@ export const probeTunnel = (id: number) =>
 export const instanceLogs = (id: number, lines = 200) =>
   request<{ lines: string[]; exists: boolean }>({ url: `instances/${id}/logs/`, method: 'GET', params: { lines } })
 export const instanceDetailApi = (id: number) => request<Record<string, unknown>>({ url: `instances/${id}/detail/`, method: 'GET' })
+
+export interface Overview {
+  instances: { total: number; running: number; enabled: number; trouble: number }
+  tunnels: { total: number; online: number; bad: number }
+  nodes: { total: number; reachable: number }
+  alerts: { firing: number; critical: number }
+  driftConfigs: number
+  frpcDefault: string | null
+  frpcLatest: { version: string; publishedAt: string } | null
+  engine: string
+}
+export const monitorOverview = () => request<Overview>({ url: 'monitor/overview/', method: 'GET' })
+
+export const auditOperations = () =>
+  request<{ id: number; time: string; user: string; module: string; action: string; ok: boolean; ip: string; traceId: string }[]>({
+    url: 'audit/operations/', method: 'GET' })
+export const auditLogins = () =>
+  request<{ id: number; time: string; user: string; way: string; ok: boolean; code: string; ip: string }[]>({
+    url: 'audit/logins/', method: 'GET' })
+
+export interface MemberRow {
+  id: number; username: string; nickname: string; dept: string; roles: string[]
+  viaPrism: boolean; status: boolean; lastLogin: string
+}
+export const listMembers = () => request<MemberRow[]>({ url: 'members/', method: 'GET' })
+export const setMemberRoles = (id: number, roles: string[]) =>
+  request<{ id: number; roles: string[] }>({ url: `members/${id}/roles/`, method: 'POST', data: { roles } })

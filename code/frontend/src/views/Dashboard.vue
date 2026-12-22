@@ -2,7 +2,10 @@
   <div class="pg-head">
     <div class="page-head">
       <div><div style="min-width:0"><h1 class="page-title">仪表盘</h1>
-        <p class="page-desc">总览 · 登录链路已打通；页面按 M4 对照 prototype/ 逐页实现。</p></div></div>
+        <p class="page-desc">{{ ov ? `实例运行 ${ov.instances.running}/${ov.instances.total} · 隧道在线 ${ov.tunnels.online}/${ov.tunnels.total} · 节点可达 ${ov.nodes.reachable}/${ov.nodes.total}` : '加载中…' }}</p></div></div>
+      <div class="page-actions">
+        <button class="btn btn-primary" @click="$router.push('/import')"><Icon name="upload" />导入配置</button>
+      </div>
     </div>
   </div>
   <div class="pg-body lay-1">
@@ -16,20 +19,25 @@
         </div>
       </div></div>
       <div class="card"><div class="card-body">
-        <h3 class="card-title"><Icon name="activity" />下一步</h3>
-        <p class="muted" style="line-height:1.9">
-          · M1 配置引擎已就绪：试试左侧「导入配置」，粘贴一份服务商导出的 TOML<br />
-          · M2 进程引擎（run_engine）上线后，实例可启动并出现精确状态<br />
-          · 其余页面按 M4 对照 prototype/ 逐页实现
-        </p>
+        <h3 class="card-title"><Icon name="activity" />运行状态</h3>
+        <div class="kv">
+          <div class="kv-item"><span>frpc 默认程序</span><b class="mono">{{ ov?.frpcDefault ?? '—' }}</b></div>
+          <div class="kv-item"><span>隧道异常</span><b class="num">{{ ov?.tunnels.bad ?? 0 }}</b></div>
+          <div class="kv-item"><span>配置漂移</span><b class="num">{{ ov?.driftConfigs ?? 0 }}</b></div>
+        </div>
       </div></div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { onMounted, ref } from 'vue'
+
 import Icon from '@/components/Icon.vue'
+import { monitorOverview, type Overview } from '@/api/frp'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
+const ov = ref<Overview | null>(null)
+onMounted(async () => { ov.value = await monitorOverview() })
 </script>

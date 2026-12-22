@@ -1169,3 +1169,56 @@ def node_detail(request, node_id):
                "instances": [{"id": i.id, "name": i.name, "state": i.state} for i in insts],
                "tunnels": tunnels.count(),
                "series": [{"ok": p.ok, "ms": p.latency_ms, "t": p.probed_at.strftime("%H:%M")} for p in reversed(probes)]})
+
+
+# ---------- 审计 / 成员（system 域） ----------
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:audit:list")])
+def audit_operations(request):
+    from apps.system.models import OperationLog
+
+    rows = [{"id": o.id, "time": o.create_time.strftime("%m-%d %H:%M:%S"), "user": o.username,
+             "module": o.module, "action": o.action, "ok": o.ok, "code": o.code,
+             "ip": o.ip, "traceId": o.trace_id}
+            for o in OperationLog.objects.all().order_by("-id")[:200]]
+    return ok(rows)
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:audit:list")])
+def audit_logins(request):
+    from apps.system.models import LoginLog
+
+    rows = [{"id": x.id, "time": x.create_time.strftime("%m-%d %H:%M"), "user": x.username,
+             "way": x.way.upper(), "ok": x.ok, "code": x.msg_code, "ip": x.ip}
+            for x in LoginLog.objects.all().order_by("-id")[:200]]
+    return ok(rows)
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:member:list")])
+def member_list(request):
+    from apps.system.models import User
+
+    rows = [{"id": u.id, "username": u.username, "nickname": u.nickname, "dept": u.dept_name,
+             "roles": u.role_codes(), "viaPrism": bool(u.sso_user_id), "status": u.status,
+             "lastLogin": u.last_login_time.strftime("%m-%d %H:%M") if u.last_login_time else "—"}
+            for u in User.objects.filter(del_flag=0).order_by("id")]
+    return ok(rows)
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:member:manage")])
+def member_set_roles(request, member_id):
+    from apps.system.models import Role, User, UserRole
+
+    u = User.objects.filter(id=member_id, del_flag=0).first()
+    if u is None:
+        raise BizError("COMMON.NOT_FOUND", 404)
+    codes = _body(request).get("roles") or []
+    UserRole.objects.filter(user=u).delete()
+    for code in codes:
+        role = Role.objects.filter(code=code, del_flag=0).first()
+        if role:
+            UserRole.objects.get_or_create(user=u, role=role)
+    return ok({"id": u.id, "roles": u.role_codes()})
