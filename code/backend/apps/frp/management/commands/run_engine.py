@@ -1,16 +1,38 @@
-"""frp-engine 守护进程（M2 实现，见 docs/frp-engine.html · 进程模型）。
+"""frp-engine 守护进程：唯一的 frpc 进程所有者（docs/frp-engine.html · 进程模型）。
 
-对齐循环：扫描实例期望状态 → 拉起 / 终止 frpc 子进程 → 日志采集 → 管理 API 轮询 →
-Redis 心跳与状态发布。M0 阶段此命令仅占位，避免误启动。
+用法：
+    python manage.py run_engine                 # 前台运行（Ctrl-C 优雅退出）
+    python manage.py run_engine --once          # 跑一轮对齐就退出（调试 / 单元验收）
+    python manage.py run_engine --instance 3    # 只对齐某实例（调试）
 """
 from django.core.management.base import BaseCommand
 
+from apps.frp.engine import Engine
+
 
 class Command(BaseCommand):
-    help = "frpc 进程唯一所有者（M2 实现，当前占位）"
+    help = "frpc 进程唯一所有者：对齐循环 / 日志采集 / 管理 API 轮询 / 崩溃退避"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--once", action="store_true", help="跑一轮对齐后退出（调试）")
+        parser.add_argument("--instance", type=int, default=None, help="只对齐指定实例（调试）")
 
     def handle(self, *args, **options):
-        self.stdout.write(self.style.WARNING(
-            "run_engine 属于 M2 · 进程引擎 的范围，当前尚未实现。\n"
-            "实现内容见 docs/plan.html M2 与 docs/frp-engine.html；在此之前请勿在生产使用。"
-        ))
+        engine = Engine(poll_interval=1.0)
+        if options["instance"]:
+            self.stdout.write(f"单实例对齐模式：{options['instance']}")
+            from apps.frp.models import Instance
+
+            inst = Instance.objects.filter(id=options["instance"], del_flag=0).first()
+            if inst is None:
+                self.stdout.write(self.style.ERROR("实例不存在"))
+                return
+            engine.supervise(inst)
+            self.stdout.write(self.style.SUCCESS(f"完成一轮：{inst.name} → {inst.state}"))
+            return
+        if options["once"]:
+            engine.heartbeat()
+            self.stdout.write(self.style.SUCCESS("完成一轮对齐（--once）"))
+            return
+        self.stdout.write(self.style.SUCCESS("frp-engine 运行中（Ctrl-C 退出）"))
+        engine.run()

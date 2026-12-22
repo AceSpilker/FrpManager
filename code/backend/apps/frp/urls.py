@@ -19,6 +19,8 @@ urlpatterns = [
     path("instances/<int:instance_id>/restart/", views.instance_restart),
     path("instances/<int:instance_id>/status/", views.instance_status),
     path("instances/<int:instance_id>/events/", views.instance_events),
+    path("instances/<int:instance_id>/logs/", views.instance_logs),
+    path("instances/<int:instance_id>/reload/", views.instance_reload),
     path("instances/<int:instance_id>/delete/", views.instance_delete),
     path("binaries/", views.binary_list),
     path("binaries/upload/", views.binary_upload),

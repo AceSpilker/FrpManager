@@ -79,14 +79,14 @@
   <table>
     <thead><tr><th>任务</th><th>说明</th><th>依赖</th><th>状态</th></tr></thead>
     <tbody>
-      <tr><td>run_engine 骨架</td><td>对齐循环、Redis 指令 / 状态频道（<code>frpmgr:engine:cmd</code> / <code>frpmgr:engine:state</code>）</td><td>M0</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>生命周期状态机</td><td>启动 / 停止 / 重启流程、状态发布、心跳</td><td>骨架</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>启动前检查链</td><td>程序可执行、文件哈希、两道校验、管理端口池占用</td><td>状态机、M1</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>日志采集管线</td><td>落盘轮转 + Redis 环形缓冲 + 事件提取（登录成败 / 断连 / 代理状态）</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>崩溃退避</td><td>指数退避重启、归零规则、不重试归类（ERROR）</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>管理 API 轮询</td><td>六状态映射、Basic 认证、热重载（reload）</td><td>检查链</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>engine 重启对齐</td><td>PID 文件扫描、收养存活进程、按期望状态重拉</td><td>状态机</td><td><span class="st st-todo">待办</span></td></tr>
-      <tr><td>WS 状态推送</td><td>ticket 鉴权、订阅 <code>frpmgr:engine:state</code> 推前端</td><td>骨架</td><td><span class="st st-todo">待办</span></td></tr>
+      <tr><td>run_engine 骨架</td><td>对齐循环（1s）；指令/状态通道：期望状态直接读库（enabled / restart_seq），心跳写 fm_engine_hb + frpmgr:engine:hb——无 Redis 的开发环境也可运行，生产可平滑切 Redis 频道</td><td>M0</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>生命周期状态机</td><td>启动 / 停止 / 重启（restart_seq）、状态发布、心跳；已用真实 frpc + 本地 frps 跑通 RUNNING</td><td>骨架</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>启动前检查链</td><td>程序可执行、文件哈希、INI×版本阻断、管理端口池占用（通过后自动分配端口与凭据）</td><td>状态机、M1</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>日志采集管线</td><td>stdout → 轮转落盘（10MB×5）+ 事件提取（登录成败 / 断连 / 代理状态）；Redis 环形缓冲待接</td><td>状态机</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>崩溃退避</td><td>指数退避（5s·2ⁿ，上限 30 分钟）、稳定 120s 归零、连续 5 次同点失败 → ERROR 不重试</td><td>状态机</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>管理 API 轮询</td><td>frpc /api/status（分组响应摊平）→ 隧道状态映射；热重载 reload 端点已实现</td><td>检查链</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>engine 重启对齐</td><td>PID 文件 + 探活收养存活 frpc，按期望状态对齐</td><td>状态机</td><td><span class="st st-done">已完成</span></td></tr>
+      <tr><td>WS 状态推送</td><td>ticket 鉴权端点已备；前端暂用 5s 轮询（实例页），WS 推送随后接入</td><td>骨架</td><td><span class="st st-doing">进行中</span></td></tr>
       <tr><td>M2 验收</td><td>可靠性演练：<code>kill -9</code> frpc、重启 engine、日志实时</td><td>以上全部</td><td><span class="st st-todo">待办</span></td></tr>
     </tbody>
   </table>

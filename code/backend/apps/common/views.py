@@ -25,7 +25,15 @@ def readyz(request):
         checks["cache"] = f"fail: {exc}"
     from django.core.cache import cache as c2
 
-    checks["engine"] = "ok" if c2.get("frpmgr:engine:hb") else "offline"
+    if c2.get("frpmgr:engine:hb"):
+        checks["engine"] = "ok"
+    else:
+        try:
+            from apps.frp.models import EngineHeartbeat
+
+            checks["engine"] = "ok" if EngineHeartbeat.alive_within(10) else "offline"
+        except Exception:
+            checks["engine"] = "unknown"
     if all(v == "ok" for v in checks.values()):
         return json_ok(checks)
     return json_fail("COMMON.NOT_READY", 503, checks, http=503)

@@ -20,5 +20,7 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": str(FRPM_DATA_DIR / "dev.sqlite3"),
+            # engine 的日志泵线程与主循环并发写库：WAL 避免互锁
+            "OPTIONS": {"init_command": "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"},
         }
     }

@@ -132,6 +132,9 @@ class Instance(BaseModel):
     note = models.CharField(max_length=255, blank=True, default="")
     rev = models.IntegerField(default=1)                                   # 行版本号（并发保护）
     runner = models.CharField(max_length=32, blank=True, default="")       # 空 = 本机（多主机预留）
+    restart_seq = models.IntegerField(default=0)                           # 重启指令序号：web +1，engine 变更后对齐
+    next_retry_at = models.DateTimeField("下次重试", null=True, blank=True)  # 退避中的实例
+    consec_fails = models.IntegerField(default=0)                          # 连续失败次数（同一处失败 ≥5 → ERROR）
 
     unique_rewrite_fields = ["name"]
 
@@ -184,6 +187,27 @@ class Tunnel(BaseModel):
             return json.loads(self.custom_domains)
         except Exception:
             return []
+
+
+class EngineHeartbeat(models.Model):
+    """engine 心跳单例（无 Redis 的开发回退通道；生产同时写 frpmgr:engine:hb）。"""
+
+    id = models.IntegerField(primary_key=True, default=1)
+    hb_at = models.DateTimeField(default=timezone.now)
+    pid = models.IntegerField(null=True)
+    version = models.CharField(max_length=32, blank=True, default="")
+
+    class Meta:
+        db_table = "fm_engine_hb"
+
+    @classmethod
+    def beat(cls, pid: int, version: str = "0.1.0") -> None:
+        cls.objects.update_or_create(id=1, defaults={"hb_at": timezone.now(), "pid": pid, "version": version})
+
+    @classmethod
+    def alive_within(cls, seconds: int = 10) -> bool:
+        row = cls.objects.filter(id=1).first()
+        return bool(row and (timezone.now() - row.hb_at).total_seconds() <= seconds)
 
 
 class InstanceEvent(models.Model):

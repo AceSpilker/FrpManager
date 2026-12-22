@@ -460,24 +460,45 @@ def instance_delete(request, instance_id):
     return ok({"id": instance_id, "deleted": True})
 
 
-def _lifecycle(request, instance_id, action: str):
-    i = _instance_or_404(instance_id)
-    # engine 心跳缺失（M2 之前必然如此）→ 期望状态照写，返回 FRP.ENGINE_OFFLINE（docs/workflows.html）
+def _engine_alive() -> bool:
+    from apps.frp.models import EngineHeartbeat
     from django.core.cache import cache
 
-    hb = cache.get("frpmgr:engine:hb")
+    if cache.get("frpmgr:engine:hb"):
+        return True
+    return EngineHeartbeat.alive_within(10)
+
+
+def _lifecycle(request, instance_id, action: str):
+    i = _instance_or_404(instance_id)
+    # 预检引擎心跳；离线时期望状态照写，返回 FRP.ENGINE_OFFLINE（docs/workflows.html）
+    hb = _engine_alive()
     if action == "start":
+        if i.state == "RUNNING" and i.login_state == "LOGGED_IN":
+            return ok({"accepted": True, "state": "RUNNING", "enabled": True})
         i.enabled = True
         i.state = "STARTING" if hb else i.state
+        i.next_retry_at = None
+        i.consec_fails = 0
+        i.last_error_code = ""
     elif action == "stop":
         i.enabled = False
         i.state = "STOPPED" if hb else i.state
-    elif action == "restart" and hb:
-        i.state = "STARTING"
+        i.next_retry_at = None
+    elif action == "restart":
+        i.restart_seq += 1
+        i.enabled = True
+        if hb:
+            i.state = "STARTING"
+    fields = ["enabled", "state", "rev", "update_time", "next_retry_at", "consec_fails", "last_error_code"]
+    if action == "restart":
+        fields.append("restart_seq")
     i.rev += 1
-    i.save(update_fields=["enabled", "state", "rev", "update_time"])
+    i.save(update_fields=fields)
     InstanceEvent.log(i, kind="lifecycle", code=action.upper(),
                       message=f"用户下发 {action} 指令（期望保持运行 = {i.enabled}）")
+    if hb:
+        return ok({"accepted": True, "state": i.state, "enabled": i.enabled})
     raise BizError("FRP.ENGINE_OFFLINE", 4107, {"detail": "期望状态已记录，engine 上线后将自动启动",
                                                 "enabled": i.enabled})
 
@@ -509,6 +530,52 @@ def instance_status(request, instance_id):
                for t in Tunnel.objects.filter(instance=i, del_flag=0)]
     return ok({"id": i.id, "state": i.state, "loginState": i.login_state, "enabled": i.enabled,
                "pid": i.pid, "runMode": i.run_mode, "restartCount": i.restart_count, "tunnels": tunnels})
+
+
+@api_view(["GET"])
+@permission_classes([HasPerm("frp:instance:view")])
+def instance_logs(request, instance_id):
+    """frpc 日志尾部（engine 轮转文件）；?lines=200 控制。"""
+    i = _instance_or_404(instance_id)
+    n = min(int(request.GET.get("lines", 200) or 200), 1000)
+    f = Path(settings_data_dir()) / "logs" / "frpc" / f"{i.id}.log"
+    if not f.exists():
+        return ok({"lines": [], "exists": False})
+    return ok({"lines": f.read_text(encoding="utf-8", errors="replace").splitlines()[-n:], "exists": True})
+
+
+@api_view(["POST"])
+@permission_classes([HasPerm("frp:instance:reload")])
+def instance_reload(request, instance_id):
+    """热重载（增强模式）：重写派生配置 → PUT /api/config → GET /api/reload。"""
+    import base64
+    import urllib.request
+
+    i = _instance_or_404(instance_id)
+    if i.run_mode != "enhanced":
+        raise BizError("FRP.RELOAD_NEED_RESTART", 4109, {"detail": "原生模式无派生配置，请使用重启"})
+    if not i.admin_port:
+        raise BizError("FRP.RELOAD_NEED_RESTART", 4109, {"detail": "管理 API 未就绪"})
+    v = i.config_version
+    text = storage_mod.read_original(v.path).decode("utf-8", errors="replace")
+    parsed = parsers_mod.parse_any(f"x.{i.config.format}", text)
+    if parsed.errors:
+        raise BizError("FRP.CONFIG_PARSE_FAILED", 4101)
+    derived_text, _ = derived_mod.build_derived(parsed.tree, i.overlay_dict, admin_port=i.admin_port,
+                                                admin_user=i.admin_user or f"fm{i.id}")
+    basic = base64.b64encode(f"{i.admin_user or 'fm'}:{i.admin_pass_enc or ''}".encode()).decode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{i.admin_port}/api/config",
+            data=json.dumps({"content": derived_text}).encode(), method="PUT",
+            headers={"Authorization": "Basic " + basic, "Content-Type": "application/json"}), timeout=5)
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{i.admin_port}/api/reload", method="GET",
+            headers={"Authorization": "Basic " + basic}), timeout=5)
+    except Exception as exc:
+        raise BizError("FRP.RELOAD_NEED_RESTART", 4109, {"detail": f"热重载失败：{exc}"})
+    InstanceEvent.log(i, kind="config", code="RELOAD", message=f"热重载完成：{len(derived_text.splitlines())} 行派生配置已重载")
+    return ok({"reloaded": True, "tunnels": Tunnel.objects.filter(instance=i, del_flag=0).count()})
 
 
 @api_view(["GET"])

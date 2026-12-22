@@ -61,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import Icon from '@/components/Icon.vue'
 import { listInstances, startInstance, stopInstance, type InstanceRow } from '@/api/frp'
@@ -114,5 +114,7 @@ async function lifecycle(r: InstanceRow, action: 'start' | 'stop') {
 }
 
 async function load() { rows.value = await listInstances() }
-onMounted(load)
+let timer: number | undefined
+onMounted(() => { load(); timer = window.setInterval(load, 5000) })
+onUnmounted(() => window.clearInterval(timer))
 </script>
